@@ -358,31 +358,130 @@ function relTime(ms: number, now?: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-/* ---- §2.6 synthesis files ---- */
-/* A page's synthesis is written by an agent (Claude) into `<synthesisFolder>/<page name>.md` and
+/* ---- §2.6 synthesis files ----
+   A page's synthesis is written by an agent (Claude) into `<synthesisFolder>/<page name>.md` and
    shown read-only at the bottom of the page (§7.14). Its frontmatter says when it was written
-   (`updated`) and from which notes (`inputs`, vault paths as a block list); the body is Markdown. */
-export type Synthesis = { updated: string, inputs: string[], body: string };
+   (`updated`) and from which notes: `inputs`, a block list of `"<vault path>#<fingerprint>"`, the
+   fingerprint covering only that note's bullets that link to the page (see synthesisFingerprint).
+   The body is Markdown. These helpers are shared with pks-app's check-vault and
+   synthesis-inputs scripts, so the panel, the check and the agent all agree on what changed. */
+export type Synthesis = { updated: string, inputs: string[], hashes: Record<string, string>, body: string };
 function parseSynthesis(text: string): Synthesis {
   const { fm, body } = splitFrontmatter(text);
   const unquote = (v: string) => v.trim().replace(/^(["'])(.*)\1$/, "$2");
   let updated = "";
-  const inputs: string[] = [];
+  const inputs: string[] = [], hashes: Record<string, string> = {};
   let inList = false;
   for (const line of fm.split(/\r?\n/)) {
     const key = /^([A-Za-z_][\w-]*):(.*)$/.exec(line);
     if (key) { inList = key[1] === "inputs"; if (key[1] === "updated") updated = unquote(key[2]); continue; }
     const item = inList ? /^\s*-\s+(.+)$/.exec(line) : null;
-    if (item) inputs.push(unquote(item[1]));
+    if (!item) continue;
+    const v = unquote(item[1]), h = /^(.*)#([0-9a-f]{8})$/.exec(v); // note names can't contain #
+    const p = h ? h[1] : v;
+    inputs.push(p);
+    if (h) hashes[p] = h[2];
   }
-  return { updated, inputs, body: body.trim() };
+  return { updated, inputs, hashes, body: body.trim() };
 }
 
-/* Which notes now link to the page that the synthesis wasn't written from (added), and which it was
-   written from that no longer link to it (removed). Either means it may be out of date. */
-function synthesisDrift(inputs: string[], linking: string[]): { added: string[], removed: string[] } {
-  const had = new Set(inputs), now = new Set(linking);
-  return { added: linking.filter((p) => !had.has(p)), removed: inputs.filter((p) => !now.has(p)) };
+/** [[link]] targets in a note's body (not frontmatter, embeds or code) with the line index and the
+ * `## ` heading each sits under ("" before any). */
+function bodyLinks(text: string): { target: string, heading: string, line: number }[] {
+  const lines = splitFrontmatter(text).body.split(/\r?\n/);
+  const out: { target: string, heading: string, line: number }[] = [];
+  let heading = "", fence = false;
+  lines.forEach((l, i) => {
+    if (/^\s*(```|~~~)/.test(l)) { fence = !fence; return; }
+    if (fence) return;
+    const h = /^##\s+(.*?)\s*$/.exec(l);
+    if (h) { heading = h[1]; return; }
+    for (const m of l.matchAll(/(!?)\[\[([^\]|#\n]+)/g)) if (!m[1]) out.push({ target: m[2].trim(), heading, line: i });
+  });
+  return out;
+}
+
+/** The parts of a note that link to `target`: each linking line, and for a list item its children
+ * (the lines after it indented deeper, up to a blank line). */
+function linkingBlocks(text: string, target: string): string[] {
+  const lines = splitFrontmatter(text).body.split(/\r?\n/).map((l) => l.replace(/\s+$/, ""));
+  const hits = new Set(bodyLinks(text).filter((l) => l.target === target).map((l) => l.line));
+  const indent = (l: string) => (/^\s*/.exec(l) || [""])[0].replace(/\t/g, "    ").length;
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!hits.has(i)) continue;
+    const block = [lines[i]];
+    if (/^\s*([-*+]|\d+[.)])\s/.test(lines[i])) {
+      const d = indent(lines[i]);
+      while (i + 1 < lines.length && lines[i + 1].trim() && indent(lines[i + 1]) > d) block.push(lines[++i]);
+    }
+    out.push(block.join("\n"));
+  }
+  return out;
+}
+
+/** 8-hex FNV-1a hash of what a note says about `target` (its linkingBlocks): changes exactly when
+ * those bullets change, not when the rest of the note does. */
+function synthesisFingerprint(text: string, target: string): string {
+  let h = 0x811c9dc5;
+  for (const ch of linkingBlocks(text, target).join("\n\n")) {
+    const c = ch.codePointAt(0) || 0;
+    for (const b of [c & 0xff, (c >>> 8) & 0xff, (c >>> 16) & 0xff]) { h ^= b; h = Math.imul(h, 0x01000193) >>> 0; }
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
+/* What changed since a synthesis was written: notes now linking to the page that it wasn't written
+   from (added), notes it was written from that no longer link (removed), and listed notes whose
+   linking bullets differ from their recorded fingerprint (changed; `fingerprintOf` gives a note's
+   current one, or null when unknown). Any of them means it is out of date. */
+function synthesisDrift(syn: Pick<Synthesis, "inputs" | "hashes">, linking: string[], fingerprintOf: (path: string) => string | null = () => null): { added: string[], removed: string[], changed: string[] } {
+  const had = new Set(syn.inputs), now = new Set(linking);
+  const changed = syn.inputs.filter((p) => now.has(p) && syn.hashes[p] && (() => { const f = fingerprintOf(p); return f !== null && f !== syn.hashes[p]; })());
+  return { added: linking.filter((p) => !had.has(p)), removed: syn.inputs.filter((p) => !now.has(p)), changed };
+}
+
+export type SynthNote = { path: string, name: string, text: string };
+export type SynthOptions = { min: number, ignoreHeadings: string[] };
+/** For each page name: the notes linking to it (`all`, sorted paths) and how many count toward
+ * `min` (a note counts when it links outside the ignored headings, e.g. an agent's "Filed by Claude" log). */
+function synthesisLinkIndex(notes: SynthNote[], opts: SynthOptions): Map<string, { all: string[], counted: number }> {
+  const idx = new Map<string, { all: string[], counted: number }>();
+  for (const n of notes) {
+    const seen = new Map<string, boolean>();
+    for (const l of bodyLinks(n.text)) {
+      if (l.target === n.name) continue;
+      seen.set(l.target, !!seen.get(l.target) || !opts.ignoreHeadings.includes(l.heading));
+    }
+    for (const [t, counts] of seen) {
+      const e = idx.get(t) || { all: [], counted: 0 };
+      e.all.push(n.path);
+      if (counts) e.counted++;
+      idx.set(t, e);
+    }
+  }
+  for (const e of idx.values()) e.all.sort();
+  return idx;
+}
+
+/** Problems, one line each: a page (or link-only idea) that `min` notes link to and has no synthesis,
+ * a synthesis whose page is gone, and one that is out of date (synthesisDrift). `files` maps a
+ * synthesis's page name to its file text. */
+function synthesisProblems(notes: SynthNote[], pages: Set<string>, files: Map<string, string>, opts: SynthOptions): string[] {
+  const idx = synthesisLinkIndex(notes, opts), byPath = new Map(notes.map((n) => [n.path, n])), out: string[] = [];
+  for (const [name, e] of [...idx].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (e.counted < opts.min || files.has(name)) continue;
+    out.push(pages.has(name) ? `${name}: ${e.counted} notes link to it but it has no synthesis` : `${name}: ${e.counted} notes link to it; make its page and its synthesis`);
+  }
+  for (const [name, text] of [...files].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (!pages.has(name)) { out.push(`${name}: synthesis for a page that doesn't exist`); continue; }
+    const syn = parseSynthesis(text);
+    const d = synthesisDrift(syn, idx.get(name)?.all || [], (p) => { const n = byPath.get(p); return n ? synthesisFingerprint(n.text, name) : null; });
+    const missing = syn.inputs.filter((p) => !syn.hashes[p]);
+    const parts = [...d.added.map((p) => "+ " + p), ...d.removed.map((p) => "− " + p), ...d.changed.map((p) => "~ " + p), ...missing.map((p) => "no fingerprint: " + p)];
+    if (parts.length) out.push(`${name}: synthesis out of date (${parts.join(", ")})`);
+  }
+  return out;
 }
 
 /* ==================== §3 Modals ==================== */
@@ -2093,7 +2192,7 @@ class PksHierarchy extends Plugin {
    * linking to it say, written and kept current by an agent, never edited by hand. It lives outside
    * the page (§2.6) so agent and person never write the same file, and the hidden folder keeps its
    * links out of the Tree, backlinks and search. Shown read-only, with a mark when notes linking to
-   * the page have come or gone since it was written. */
+   * the page have come, gone, or changed what they say about it since it was written. */
   synthesisPath(file: TFile): string { return `${this.settings.synthesisFolder}/${file.basename}.md`; }
 
   /** notes whose body (not frontmatter) links to `file`, sorted */
@@ -2117,8 +2216,14 @@ class PksHierarchy extends Plugin {
     if (view.file !== file) return; // another note opened while reading
     if (text === null) return drop();
     const syn = parseSynthesis(text);
-    const drift = synthesisDrift(syn.inputs, this.linkingNotes(file));
-    const sig = [file.path, drift.added.join("|"), drift.removed.join("|"), text].join("\n");
+    const texts = new Map<string, string>();
+    for (const p of syn.inputs) {
+      const f = this.app.vault.getAbstractFileByPath(p);
+      if (f instanceof TFile && syn.hashes[p]) texts.set(p, await this.app.vault.cachedRead(f));
+    }
+    if (view.file !== file) return;
+    const drift = synthesisDrift(syn, this.linkingNotes(file), (p) => texts.has(p) ? synthesisFingerprint(texts.get(p)!, file.basename) : null);
+    const sig = [file.path, drift.added.join("|"), drift.removed.join("|"), drift.changed.join("|"), text].join("\n");
     host.querySelectorAll<HTMLElement>(".cm-sizer, .markdown-preview-sizer").forEach((sizer) => {
       let box = sizer.querySelector<HTMLElement>(":scope > .pks-synthesis");
       if (!box) box = sizer.createDiv({ cls: "pks-synthesis" });
@@ -2129,7 +2234,7 @@ class PksHierarchy extends Plugin {
     });
   }
 
-  fillSynthesis(box: HTMLElement, file: TFile, syn: Synthesis, drift: { added: string[], removed: string[] }) {
+  fillSynthesis(box: HTMLElement, file: TFile, syn: Synthesis, drift: { added: string[], removed: string[], changed: string[] }) {
     const old = this.synthComps.get(box);
     if (old) this.removeChild(old);
     box.empty();
@@ -2138,10 +2243,10 @@ class PksHierarchy extends Plugin {
     head.createSpan({ cls: "pks-synthesis-title", text: "Synthesis" });
     const n = syn.inputs.length;
     head.createSpan({ cls: "pks-synthesis-meta", text: `by Claude · ${syn.updated.slice(0, 10) || "undated"} · from ${n} note${n === 1 ? "" : "s"}` });
-    const changed = drift.added.length + drift.removed.length;
+    const changed = drift.added.length + drift.removed.length + drift.changed.length;
     if (changed) {
       const chip = head.createSpan({ cls: "pks-chip pks-warn pks-synthesis-stale", text: `${changed} note${changed === 1 ? "" : "s"} changed since` });
-      chip.title = [...drift.added.map((p) => "+ " + p), ...drift.removed.map((p) => "− " + p)].join("\n");
+      chip.title = [...drift.added.map((p) => "+ " + p), ...drift.removed.map((p) => "− " + p), ...drift.changed.map((p) => "~ " + p)].join("\n");
     }
     head.addEventListener("click", () => {
       const folded = !box.hasClass("is-folded");
@@ -2184,4 +2289,4 @@ function placeSynthesis(box: HTMLElement) {
 /* ==================== §8 Exports (_core = pure helpers for test/unit.mts) ==================== */
 export default PksHierarchy;
 /** pure helpers, for the unit tests */
-export const _core = { isParentMatch, shortDay, parseLinkValues, buildGraph, ancestorChain, descendants, parseOptions, toISODate, dayDiff, collectDue, sanitizeName, todayISO, splitFrontmatter, fillTemplate, streamDays, caretOffset, isUntouchedDay, splitQualified, qualifiedName, findNameMatches, findCollisions, aliasList, isStarred, shortcutList, filterPages, relTime, taskText, setTaskText, findTaskLine, taskDue, parseSynthesis, synthesisDrift };
+export const _core = { isParentMatch, shortDay, parseLinkValues, buildGraph, ancestorChain, descendants, parseOptions, toISODate, dayDiff, collectDue, sanitizeName, todayISO, splitFrontmatter, fillTemplate, streamDays, caretOffset, isUntouchedDay, splitQualified, qualifiedName, findNameMatches, findCollisions, aliasList, isStarred, shortcutList, filterPages, relTime, taskText, setTaskText, findTaskLine, taskDue, parseSynthesis, synthesisDrift, bodyLinks, linkingBlocks, synthesisFingerprint, synthesisLinkIndex, synthesisProblems };

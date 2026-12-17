@@ -18,6 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Page } from "playwright-core";
 import { launch, sleep, ROOT, type App } from "./obsidian.mts";
+import { loadCore } from "../scripts/plugin-core.mts";
 import type { MarkdownView, TFile } from "obsidian";
 
 const __dirname = import.meta.dirname;
@@ -473,6 +474,9 @@ step("Synthesis panel", async () => {
   // an agent's synthesis file for Sam Rivera, written from every note that links to the page now
   const inputs: string[] = await page.evaluate((js) => { const p = eval(js); return p.linkingNotes(app.vault.getAbstractFileByPath("Pages/Sam Rivera.md")); }, plugin);
   check(inputs.length >= 2, `linkingNotes finds the notes that link to the page (${inputs.join(", ")})`);
+  // with each note's fingerprint, as scripts/synthesis-inputs.mts writes them
+  const core = loadCore(ROOT, path.join(ROOT, "dist/main.js"));
+  for (let i = 0; i < inputs.length; i++) inputs[i] += "#" + core.synthesisFingerprint((await read(inputs[i])) ?? "", "Sam Rivera");
   await page.evaluate(async (inputs) => {
     const a = app.vault.adapter;
     if (!(await a.exists(".synthesis"))) await a.mkdir(".synthesis");
@@ -489,6 +493,17 @@ step("Synthesis panel", async () => {
   check(!where.refs || where.beforeRefs, `it sits right above linked references (${JSON.stringify(where)})`);
   await page.evaluate(() => { const s = document.querySelector(".workspace-leaf.mod-active .cm-scroller, .workspace-leaf.mod-active .markdown-preview-view"); const b = document.querySelector(".workspace-leaf.mod-active .pks-synthesis"); if (s && b) s.scrollTop = (b as HTMLElement).offsetTop - 80; });
   await shot("26-synthesis");
+  // editing a linked bullet in a note it was written from marks it out of date…
+  const listed = inputs.map((i) => i.replace(/#[0-9a-f]{8}$/, "")).find((p) => p.startsWith("Pages/"))!;
+  const before = (await read(listed))!;
+  await page.evaluate(async (p) => { const f = app.vault.getAbstractFileByPath(p); await app.vault.process((f as any), (t) => t.replace(/^(?![a-z_]+:)(.*\[\[Sam Rivera\]\].*)$/m, "$1 (edited)")); }, listed);
+  await sleep(2500);
+  check(/1 note changed since/.test(await box.first().innerText()), `editing a linked bullet in ${listed} marks it out of date`);
+  // …and an edit elsewhere in that note doesn't
+  await page.evaluate(async ([p, t]) => { const f = app.vault.getAbstractFileByPath(p); await app.vault.modify((f as any), t + "\nUnrelated line.\n"); }, [listed, before]);
+  await sleep(2500);
+  check(await box.first().locator(".pks-synthesis-stale").count() === 0, "an edit elsewhere in the note leaves it current");
+  await page.evaluate(async ([p, t]) => { const f = app.vault.getAbstractFileByPath(p); await app.vault.modify((f as any), t); }, [listed, before]);
   // a new note linking to the page marks the synthesis out of date
   await page.evaluate(async () => { await app.vault.create("Pages/Sam Rivera – Bike.md", "---\ntype: note\nparent: \"[[Sam Rivera]]\"\ncreated: 2026-01-03\n---\n\n- [[Sam Rivera]] lent me his bike\n"); });
   await sleep(2500);

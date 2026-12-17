@@ -3,16 +3,15 @@
  * table and the vault's sections and .claude/skills match. Uses the plugin's own helpers from the
  * vault's installed main.js (what the phone runs), or --plugin FILE.
  * When the vault has a `.synthesis/` folder, also that every page `--synthesis-min` notes (default 2)
- * link to has a synthesis there, and that each synthesis lists exactly the notes linking now.
+ * link to has a synthesis there, and that each is current (same notes, same linking bullets).
  *   node scripts/check-vault.mts <vault> [--plugin main.js] [--synthesis-min N] [--synthesis-ignore "Filed by Claude"]
  * Node's built-in test runner; exit 1 on any failure. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import Module, { createRequire } from "node:module";
 import path from "node:path";
 import fs from "node:fs";
 import { noteFiles } from "../reminders/reminders.mts";
-import { synthesisProblems } from "./synthesis.mts";
+import { readNotes, loadCore } from "./plugin-core.mts";
 
 /** The part of the plugin's `_core` these tests use (the full types are in pks-app's plugin/src/main.ts). */
 type PageInfo = { path: string, name: string, type: string, parents: string[], aliases: string[] };
@@ -22,26 +21,16 @@ type Core = {
   buildGraph(pages: PageInfo[]): { roots: string[], byPath: Map<string, PageInfo>, children: Map<string, string[]> };
   findCollisions(pages: PageInfo[]): { key: string, names: string[] }[];
   taskDue(text: string): { date: string, time: string, text: string } | null;
-  parseSynthesis?(text: string): { updated: string, inputs: string[], body: string };
+  synthesisProblems?(notes: { path: string, name: string, text: string }[], pages: Set<string>, files: Map<string, string>, opts: { min: number, ignoreHeadings: string[] }): string[];
 };
 
-const require = createRequire(import.meta.url);
-
-// main.js requires "obsidian", which only exists inside the app: stub what it touches at load time.
-const M: any = Module;
-const origLoad = M._load;
-class Base {}
-M._load = function (req: string, ...rest: any[]) {
-  if (req === "obsidian") return { Plugin: Base, ItemView: Base, Menu: Base, Modal: Base, FuzzySuggestModal: Base, Notice: Base, MarkdownView: Base, MarkdownRenderer: Base, MarkdownRenderChild: Base, Component: Base, TFile: Base, Platform: {}, moment: () => null, setIcon(){} };
-  return origLoad.call(this, req, ...rest);
-};
 const args = process.argv.slice(2);
 const opt = (k: string) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
 const vaultArg = args.find((a, i) => !a.startsWith("-") && args[i - 1] !== "--plugin");
 if (!vaultArg) { console.error("usage: node scripts/check-vault.mts <vault> [--plugin main.js]"); process.exit(2); }
 const vault = path.resolve(vaultArg);
 /* the plugin's pure helpers: the vault's installed copy (what the phone runs) unless --plugin */
-const core: Core = require(path.resolve(opt("--plugin") ?? path.join(vault, ".obsidian/plugins/pks-hierarchy/main.js")))._core;
+const core = loadCore(vault, opt("--plugin")) as unknown as Core; // typed loosely: an older installed plugin may lack newer helpers
 
 /** Vault-relative paths of every page: the notes the reminders scan (the plugin's isNote rule) minus daily notes. */
 const pages = noteFiles(vault).filter((p) => !p.startsWith("Daily/"));
@@ -175,17 +164,15 @@ test("vault: source pages are named <Author> – <Title> (<date>) from their aut
 });
 
 /* Syntheses (plugin §7.14) are kept by an agent, so a check, not memory, says when one is due:
- * a page that enough notes link to needs one, and one whose `inputs` no longer match the notes
- * linking to its page must be rewritten. */
+ * a page that enough notes link to needs one, and one must be rewritten when a note linking to its
+ * page comes, goes, or changes its linking bullets (fingerprints in `inputs`; write them with
+ * scripts/synthesis-inputs.mts). Same helpers as the plugin's panel. */
 const synthDir = path.join(vault, ".synthesis");
 test("vault: pages linked from enough notes have a synthesis, and every synthesis is current", { skip: !fs.existsSync(synthDir) && "no .synthesis/ folder" }, () => {
-  assert.ok(core.parseSynthesis, "the plugin is older than 0.14.0 (no parseSynthesis); update it or pass --plugin");
-  const daily = path.join(vault, "Daily");
-  const all = [...pages, ...(fs.existsSync(daily) ? fs.readdirSync(daily).filter(f => f.endsWith(".md")).map(f => "Daily/" + f) : [])];
-  const notes = all.map(p => ({ path: p, name: path.basename(p, ".md"), text: fs.readFileSync(path.join(vault, p), "utf8") }));
-  const files = fs.readdirSync(synthDir).filter(f => f.endsWith(".md") && !f.startsWith("_"))
-    .map(f => ({ name: f.slice(0, -3), inputs: core.parseSynthesis!(fs.readFileSync(path.join(synthDir, f), "utf8")).inputs }));
+  assert.ok(core.synthesisProblems, "the plugin is older than 0.15.0 (no synthesisProblems); update it or pass --plugin");
+  const files = new Map(fs.readdirSync(synthDir).filter(f => f.endsWith(".md") && !f.startsWith("_"))
+    .map(f => [f.slice(0, -3), fs.readFileSync(path.join(synthDir, f), "utf8")] as [string, string]));
   const min = Number(opt("--synthesis-min") ?? 2);
   const ignore = opt("--synthesis-ignore") ?? "Filed by Claude";
-  assert.deepStrictEqual(synthesisProblems(notes, new Set(byName.keys()), files, { min, ignoreHeadings: [ignore] }), []);
+  assert.deepStrictEqual(core.synthesisProblems!(readNotes(vault), new Set(byName.keys()), files, { min, ignoreHeadings: [ignore] }), []);
 });
