@@ -162,7 +162,9 @@ before(async () => {
   // emulateMobile reloads the window. Calling it inside evaluate() makes the reload happen while
   // Playwright still waits for the call to return ("Execution context was destroyed" / "Page
   // crashed"), so schedule it and let evaluate() return first, then wait for the reloaded app.
-  await page.evaluate(() => { setTimeout(() => app.emulateMobile && app.emulateMobile(true), 100); });
+  // On a busy machine the reload can still win the race and reject this call; waitMobile below
+  // checks the result either way.
+  await page.evaluate(() => { setTimeout(() => app.emulateMobile && app.emulateMobile(true), 500); }).catch(() => {});
   setup.mobile = await waitMobile(browser);
 });
 
