@@ -6,7 +6,8 @@
 #            since the previous release. BRAT installs from these releases.
 # Speed: npm and the pinned tools (.tools/, scripts/versions.json) are cached; a newer push to
 # the same branch cancels the run before it; doc-only pushes skip CI.
-# Public repo, so Actions minutes are free.
+# Public repo, so Actions minutes are free; while the repo is private every job is skipped, so
+# CI never spends the owner's private-repo minutes.
 name: ci
 on:
   push:
@@ -23,6 +24,7 @@ permissions:
 
 jobs:
   check:
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -43,6 +45,7 @@ jobs:
         with: { name: dist, path: dist/, retention-days: 7 }
 
   e2e:
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -67,7 +70,7 @@ jobs:
 
   release:
     needs: [check, e2e]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: ${{ !github.event.repository.private && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
