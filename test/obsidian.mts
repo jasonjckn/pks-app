@@ -14,7 +14,7 @@ import { chromium, type Browser, type Page } from "playwright-core";
 export const ROOT = path.resolve(import.meta.dirname, "..");
 const TOOLS = path.join(ROOT, ".tools");
 export const BIN = path.join(TOOLS, "obsidian-app", "obsidian");
-const PORT = 9333;
+const DEFAULT_PORT = 9333;
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function prepVault(pages: string) {
@@ -31,10 +31,10 @@ export function prepVault(pages: string) {
   return { tmp, vault, configHome: path.join(tmp, "config") };
 }
 
-export function waitForCDP(timeoutMs: number) {
+export function waitForCDP(timeoutMs: number, port = DEFAULT_PORT) {
   const end = Date.now() + timeoutMs;
   return new Promise<void>((resolve, reject) => {
-    const tryOnce = () => http.get(`http://127.0.0.1:${PORT}/json/version`, (res) => { res.resume(); resolve(); })
+    const tryOnce = () => http.get(`http://127.0.0.1:${port}/json/version`, (res) => { res.resume(); resolve(); })
       .on("error", () => (Date.now() > end ? reject(new Error("Obsidian did not start (no CDP)")) : setTimeout(tryOnce, 500)));
     tryOnce();
   });
@@ -117,9 +117,10 @@ export type App = {
 };
 
 /** Start Obsidian on a fresh vault with `pages` copied in; Obsidian's stderr goes to `log`. */
-export async function launch(opts: { pages: string, log?: string }): Promise<App> {
+export async function launch(opts: { pages: string, log?: string, port?: number }): Promise<App> {
+  const PORT = opts.port ?? DEFAULT_PORT;
   if (!fs.existsSync(BIN)) throw new Error("Obsidian not installed — run: .claude/setup.sh");
-  if (await waitForCDP(0).then(() => true, () => false)) throw new Error(`port ${PORT} is already in use — a previous Obsidian is still running`);
+  if (await waitForCDP(0, PORT).then(() => true, () => false)) throw new Error(`port ${PORT} is already in use — a previous Obsidian is still running`);
   const { vault, configHome } = prepVault(opts.pages);
   const args = [BIN, "--no-sandbox", "--disable-gpu", `--remote-debugging-port=${PORT}`];
   const proc: ChildProcess = spawn("xvfb-run", ["-a", "-s", "-screen 0 1280x1000x24", ...args],
@@ -133,7 +134,7 @@ export async function launch(opts: { pages: string, log?: string }): Promise<App
     proc.stdout?.destroy(); proc.stderr?.destroy();
   };
   const ob = { vault, stop } as App;
-  await waitForCDP(60000);
+  await waitForCDP(60000, PORT);
   ob.browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
   ob.page = await appPage(ob.browser);
   await waitReady(ob.page);

@@ -23,7 +23,14 @@ import type { MarkdownView, TFile } from "obsidian";
 
 const __dirname = import.meta.dirname;
 
-const OUT = path.join(__dirname, "e2e-out");
+/**
+ * Sharding: E2E_SHARD="i/n" runs only the steps of group g where (g - 1) % n == i - 1, on its own
+ * Obsidian (E2E_PORT picks its debugging port), so n machines or processes split the run. Each
+ * group starts from a fresh vault, so a step may only use what earlier steps of its own group made.
+ * Group 0 steps run in every shard. Unset: one Obsidian runs every step, in file order.
+ */
+const [SHARD, SHARDS] = (process.env.E2E_SHARD || "1/1").split("/").map(Number);
+const OUT = path.join(__dirname, "e2e-out", SHARDS > 1 ? `shard-${SHARD}` : "");
 
 /** the step currently running */
 let current: TestContext | null = null;
@@ -34,8 +41,8 @@ const check = (ok: unknown, msg: string) => {
   if (!current) throw new Error(`check outside a step: ${msg}`);
   pending.push(current.test(msg, () => { assert.ok(ok, msg); }));
 };
-/** One named, sequential e2e test on the shared app. */
-const step = (name: string, fn: () => Promise<void>) => test(name, async (t) => {
+/** One named, sequential e2e test on the shared app, in group `group` (see Sharding). */
+const step = (name: string, group: number, fn: () => Promise<void>) => test(name, { skip: group > 0 && (group - 1) % SHARDS !== SHARD - 1 }, async (t) => {
   current = t; pending = [];
   try { await fn(); } finally { await Promise.all(pending); current = null; }
 });
@@ -56,7 +63,7 @@ const shot = async (name: string) => { await quiet(800); await page.screenshot({
 const read = (f: string): Promise<string | null> => page.evaluate((f) => app.vault.adapter.read(f).catch(() => null), f);
 const exists = (f: string): Promise<boolean> => page.evaluate((f) => !!app.vault.getAbstractFileByPath(f), f);
 const plugin = "app.plugins.plugins['pks-hierarchy']";
-/** today's date in the app (YYYY-MM-DD), set by the Daily stream step */
+/** today's date in the app (YYYY-MM-DD) */
 let today = "";
 /**
  * Dates for fixture daily notes that no other note uses: odd days back from today past the Daily
@@ -73,10 +80,12 @@ const freeDays = (n: number): Promise<string[]> => page.evaluate(([t, n]) => {
 }, ([today, n] as [string, number]));
 
 before(async () => {
-  const b = spawnSync(process.execPath, [path.join(ROOT, "scripts/build.mts")], { stdio: "inherit" });
-  if (b.status !== 0) throw new Error("build failed");
-  fs.rmSync(OUT, { recursive: true, force: true }); fs.mkdirSync(OUT);
-  obsidian = await launch({ pages: path.join(__dirname, "e2e-vault"), log: path.join(OUT, "obsidian.log") });
+  if (!process.env.E2E_NO_BUILD) { // scripts/e2e-parallel.mts builds once for all shards
+    const b = spawnSync(process.execPath, [path.join(ROOT, "scripts/build.mts")], { stdio: "inherit" });
+    if (b.status !== 0) throw new Error("build failed");
+  }
+  fs.rmSync(OUT, { recursive: true, force: true }); fs.mkdirSync(OUT, { recursive: true });
+  obsidian = await launch({ pages: path.join(__dirname, "e2e-vault"), log: path.join(OUT, "obsidian.log"), port: Number(process.env.E2E_PORT) || undefined });
   console.log("test vault:", obsidian.vault);
   page = obsidian.page;
   watch(page);
@@ -85,6 +94,7 @@ before(async () => {
   const p = await obsidian.toMobile();
   setup.mobile = !!p;
   if (p) { page = p; watch(page); }
+  today = await page.evaluate(() => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); });
 });
 
 afterAll(async () => {
@@ -93,12 +103,12 @@ afterAll(async () => {
 });
 
 
-step("Obsidian starts with the plugin at iPhone size", async () => {
+step("Obsidian starts with the plugin at iPhone size", 0, async () => {
   check(setup.loaded, "plugin loaded");
   check(setup.mobile, "mobile emulation on");
 });
 
-step("Home page and breadcrumbs", async () => {
+step("Home page and breadcrumbs", 1, async () => {
   // Home page: breadcrumbs, children block, due soon
   await page.evaluate(() => app.workspace.openLinkText("Home", "", false));
   await quiet(1500);
@@ -117,7 +127,7 @@ step("Home page and breadcrumbs", async () => {
   await shot("02-settlement");
 });
 
-step("Tree view and new child page", async () => {
+step("Tree view and new child page", 1, async () => {
   // Tree view in the sidebar
   await page.evaluate(async () => { await app.commands.executeCommandById("pks-hierarchy:open-tree"); app.workspace.leftSplit.expand && app.workspace.leftSplit.expand(); });
   await quiet(1500);
@@ -143,13 +153,17 @@ step("Tree view and new child page", async () => {
   await shot("04-new-child");
 });
 
-step("Daily stream", async () => {
+step("Daily stream", 2, async () => {
   // ---- Daily stream ----
+  if (!(await page.locator(".pks-tree").count())) { // first step of its shard: a page and the Tree open, as after the steps before
+    await page.evaluate(async () => { await app.workspace.openLinkText("Home", "", false); await app.commands.executeCommandById("pks-hierarchy:open-tree"); app.workspace.leftSplit.expand(); });
+    await quiet(1500);
+  }
   const firstRows = await page.locator(".pks-tree .pks-pinned .pks-row .pks-name").evaluateAll((els) => els.map((e) => e.textContent));
   const firstTree = await page.locator(".pks-tree .pks-tree-list .pks-row .pks-name").first().textContent();
   check(JSON.stringify(firstRows) === JSON.stringify(["Today", "Daily stream", "All pages"]) && firstTree === "Home", `Tree starts with pinned Today, Daily stream, All pages rows above Home (got ${JSON.stringify(firstRows)}, then ${firstTree})`);
   check(await page.locator(".pks-tree .pks-pin.is-active").count() === 0, "pinned rows not highlighted while a page is open");
-  today = await page.evaluate(async () => {
+  check(today === await page.evaluate(async () => {
     const iso = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
     const now = new Date();
     const t = iso(now);
@@ -166,7 +180,7 @@ step("Daily stream", async () => {
       await app.vault.create(`Daily/${d}.md`, `---\ntype: daily\ncreated: ${d}\n---\n\n## Journal\n- seed note for ${d}\n${filler}- [ ] seed task ${d}\n${block}`);
     }
     return t;
-  });
+  }), "the day didn't change during the run");
   await quiet(800);
   await page.evaluate(async () => { await app.commands.executeCommandById("pks-hierarchy:open-tree"); app.workspace.leftSplit.expand(); });
   await quiet(800);
@@ -253,7 +267,7 @@ step("Daily stream", async () => {
   await shot("10-stream-back");
 });
 
-step("Today row", async () => {
+step("Today row", 2, async () => {
   // ---- Today row: opens today's note itself in the editor ----
   await page.evaluate(async () => { await app.commands.executeCommandById("pks-hierarchy:open-tree"); app.workspace.leftSplit.expand(); });
   await quiet(800);
@@ -273,7 +287,7 @@ step("Today row", async () => {
   check(/## Journal/.test(fresh), "Today creates a missing daily note from Templates/Daily.md");
 });
 
-step("Empty days are deleted, like Roam", async () => {
+step("Empty days are deleted, like Roam", 2, async () => {
   const r = await page.evaluate(async (t) => {
     const p = app.plugins.plugins["pks-hierarchy"];
     const tpl = await p.templateText(await p.dailyConfig());
@@ -350,7 +364,7 @@ step("Empty days are deleted, like Roam", async () => {
   check(fast.keptTyping, "hideToday keeps today when the open editor has unsaved typing");
 });
 
-step("Name collisions", async () => {
+step("Name collisions", 3, async () => {
   // ---- Name collisions (New child / + and the new-page wizard) ----
   await page.evaluate(async () => {
     await app.vault.create("Pages/Mercury.md", `---\ntype: company\nparent: "[[Companies]]"\ncreated: 2026-12-01\n---\n\nBank.\n`);
@@ -427,7 +441,7 @@ step("Name collisions", async () => {
   check(await page.evaluate(() => app.workspace.getActiveFile()?.path) === "Pages/Mercury (planet).md", "…and opens Mercury (planet)");
 });
 
-step("Linked references", async () => {
+step("Linked references", 4, async () => {
   // ---- Linked references: Roam Backlinks plugin + our parent: filter ----
   const [lunchDay, ideasDay] = await freeDays(2);
   await page.evaluate(async ([a, b]) => {
@@ -472,7 +486,7 @@ step("Linked references", async () => {
   await shot("16b-backlinks-ideas");
 });
 
-step("Synthesis panel", async () => {
+step("Synthesis panel", 4, async () => {
   // an agent's synthesis file for Sam Rivera, written from every note that links to the page now
   const inputs: string[] = await page.evaluate((js) => { const p = eval(js); return p.linkingNotes(app.vault.getAbstractFileByPath("Pages/Sam Rivera.md")); }, plugin);
   check(inputs.length >= 2, `linkingNotes finds the notes that link to the page (${inputs.join(", ")})`);
@@ -534,7 +548,7 @@ step("Synthesis panel", async () => {
   check(!moved.old && moved.now, "renaming a page moves its synthesis file");
 });
 
-step("Shortcuts and All pages", async () => {
+step("Shortcuts and All pages", 3, async () => {
   // ---- Shortcuts (starred pages) + All pages ---- (dark theme, as on the owner's phone)
   await page.evaluate(() => { app.changeTheme("obsidian"); });
   const star = (sel) => page.locator(sel).first();
@@ -613,7 +627,7 @@ step("Shortcuts and All pages", async () => {
   check(await page.evaluate(() => app.workspace.activeLeaf.view.getViewType() === "pks-all-pages" && document.querySelector(".pks-all-filter").value === "merc"), "Back returns to All pages with the filter kept");
 });
 
-step("Tasks block: edit a task in place", async () => {
+step("Tasks block: edit a task in place", 1, async () => {
   // ---- pks-tasks: tap a task's text to edit it in place (writes back to the source note) ----
   await page.evaluate(async () => { app.workspace.leftSplit.collapse(); await app.plugins.plugins["pks-hierarchy"].openToday(); });
   await quiet(2000);
@@ -665,7 +679,7 @@ step("Tasks block: edit a task in place", async () => {
   await page.evaluate(() => { document.body.classList.remove("theme-dark"); document.body.classList.add(...window.__pksTheme2); });
 });
 
-step("Blocks and views stay current", async () => {
+step("Blocks and views stay current", 1, async () => {
   // pks-children redraws when a child is added from somewhere else, while the hub is open
   await page.evaluate(() => app.workspace.openLinkText("Settlements", "", false));
   await quiet(1500);
@@ -701,7 +715,7 @@ step("Blocks and views stay current", async () => {
   check(await page.locator(".pks-tree .pks-tree-list[data-mark='1']").count() === 0, "a parent change redraws the Tree");
 });
 
-step("Updates sooner through BRAT", async () => {
+step("Updates sooner through BRAT", 0, async () => {
   // a stand-in for BRAT's update call (the test vault doesn't load BRAT)
   const r = await page.evaluate((js) => {
     const p = eval(js);
@@ -723,7 +737,7 @@ step("Updates sooner through BRAT", async () => {
   check(r.without === false, "does nothing without BRAT");
 });
 
-step("No plugin errors in the console", async () => {
+step("No plugin errors in the console", 0, async () => {
   const ours = errors.filter((e) => /pks|hierarchy/i.test(e));
   check(ours.length === 0, `no plugin errors in console${ours.length ? ": " + ours.join(" | ") : ""}`);
 });
