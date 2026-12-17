@@ -2,7 +2,9 @@
  * or alias, [[links]] name pages exactly (links to pages not made yet are allowed), and (when the vault's CLAUDE.md has a ## Routing table) that the
  * table and the vault's sections and .claude/skills match. Uses the plugin's own helpers from the
  * vault's installed main.js (what the phone runs), or --plugin FILE.
- *   node scripts/check-vault.mts <vault> [--plugin main.js]
+ * When the vault has a `.synthesis/` folder, also that every page `--synthesis-min` notes (default 2)
+ * link to has a synthesis there, and that each synthesis lists exactly the notes linking now.
+ *   node scripts/check-vault.mts <vault> [--plugin main.js] [--synthesis-min N] [--synthesis-ignore "Filed by Claude"]
  * Node's built-in test runner; exit 1 on any failure. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,6 +12,7 @@ import Module, { createRequire } from "node:module";
 import path from "node:path";
 import fs from "node:fs";
 import { noteFiles } from "../reminders/reminders.mts";
+import { synthesisProblems } from "./synthesis.mts";
 
 /** The part of the plugin's `_core` these tests use (the full types are in pks-app's plugin/src/main.ts). */
 type PageInfo = { path: string, name: string, type: string, parents: string[], aliases: string[] };
@@ -19,6 +22,7 @@ type Core = {
   buildGraph(pages: PageInfo[]): { roots: string[], byPath: Map<string, PageInfo>, children: Map<string, string[]> };
   findCollisions(pages: PageInfo[]): { key: string, names: string[] }[];
   taskDue(text: string): { date: string, time: string, text: string } | null;
+  parseSynthesis?(text: string): { updated: string, inputs: string[], body: string };
 };
 
 const require = createRequire(import.meta.url);
@@ -168,4 +172,20 @@ test("vault: source pages are named <Author> – <Title> (<date>) from their aut
     else if (m[1] !== author || m[3] !== date.slice(0, 10)) bad.push(`${p}: name says ${m[1]} / ${m[3]}, frontmatter says author ${author || "(none)"} / date ${date || "(none)"}`);
   }
   assert.deepStrictEqual(bad, []);
+});
+
+/* Syntheses (plugin §7.14) are kept by an agent, so a check, not memory, says when one is due:
+ * a page that enough notes link to needs one, and one whose `inputs` no longer match the notes
+ * linking to its page must be rewritten. */
+const synthDir = path.join(vault, ".synthesis");
+test("vault: pages linked from enough notes have a synthesis, and every synthesis is current", { skip: !fs.existsSync(synthDir) && "no .synthesis/ folder" }, () => {
+  assert.ok(core.parseSynthesis, "the plugin is older than 0.14.0 (no parseSynthesis); update it or pass --plugin");
+  const daily = path.join(vault, "Daily");
+  const all = [...pages, ...(fs.existsSync(daily) ? fs.readdirSync(daily).filter(f => f.endsWith(".md")).map(f => "Daily/" + f) : [])];
+  const notes = all.map(p => ({ path: p, name: path.basename(p, ".md"), text: fs.readFileSync(path.join(vault, p), "utf8") }));
+  const files = fs.readdirSync(synthDir).filter(f => f.endsWith(".md") && !f.startsWith("_"))
+    .map(f => ({ name: f.slice(0, -3), inputs: core.parseSynthesis!(fs.readFileSync(path.join(synthDir, f), "utf8")).inputs }));
+  const min = Number(opt("--synthesis-min") ?? 2);
+  const ignore = opt("--synthesis-ignore") ?? "Filed by Claude";
+  assert.deepStrictEqual(synthesisProblems(notes, new Set(byName.keys()), files, { min, ignoreHeadings: [ignore] }), []);
 });

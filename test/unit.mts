@@ -15,6 +15,7 @@ import { scanText, pathFindings, scan, mask } from "../scripts/privacy-scan.mts"
 import { newVault } from "../scripts/new-vault.mts";
 import * as rem from "../reminders/reminders.mts";
 import * as media from "../media/media.mts";
+import * as synth from "../scripts/synthesis.mts";
 
 type Core = typeof Plugin._core;
 
@@ -336,6 +337,57 @@ test("check-vault: source page names follow <Author> – <Title> (<date>)", () =
   src("Globex – Memo (2026-01-02)", '"[[Globex]]"', "2026-01-03");
   r = run();
   assert.match(r.stdout + r.stderr, /name says Globex \/ 2026-01-02, frontmatter says author Globex \/ date 2026-01-03/);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+const SYN = { min: 2, ignoreHeadings: ["Filed by Claude"] };
+test("synthesis: bodyLinks skips frontmatter, embeds and code, and knows each link's heading", () => {
+  const t = '---\nparent: "[[Home]]"\n---\n- [[Sam Rivera]] and [[Globex|G]] and [[Globex#^b1|again]]\n![[Globex]]\n```\n[[Code]]\n```\n## Filed by Claude\n- [[Initech]]\n';
+  assert.deepStrictEqual(synth.bodyLinks(t), [
+    { target: "Sam Rivera", heading: "" }, { target: "Globex", heading: "" }, { target: "Globex", heading: "" }, { target: "Initech", heading: "Filed by Claude" },
+  ]);
+});
+test("synthesis: a page linked from enough notes needs one; agent log lines and self-links don't count", () => {
+  const note = (p: string, text: string) => ({ path: p, name: p.replace(/^.*\//, "").replace(/\.md$/, ""), text });
+  const notes = [
+    note("Pages/Globex.md", "- [[Globex]] itself, and [[Sam Rivera]]"),
+    note("Pages/Memo.md", "- [[Globex]] memo"),
+    note("Daily/2026-01-01.md", "## Log\n- met [[Globex]]\n## Filed by Claude\n- [[Sam Rivera]] page\n- [[Initech]]"),
+    note("Daily/2026-01-02.md", "## Filed by Claude\n- [[Initech]]"),
+    note("Pages/Ideas.md", "- [[Caffeine]] one\n- [[Caffeine]] two"),
+    note("Pages/Notes.md", "- [[Caffeine]] three"),
+  ];
+  const pages = new Set(["Globex", "Memo", "Sam Rivera", "Initech", "Ideas", "Notes"]);
+  assert.deepStrictEqual(synth.synthesisProblems(notes, pages, [], SYN), [
+    "Caffeine: 2 notes link to it; make its page and its synthesis",
+    "Globex: 2 notes link to it but it has no synthesis",
+  ], "Globex: Memo + the daily Log (not its own self-link); Sam Rivera and Initech only 1 counted note each; Caffeine twice in one note counts once");
+  const current = { name: "Globex", inputs: ["Daily/2026-01-01.md", "Pages/Memo.md"] };
+  const withCaffeine = new Set([...pages, "Caffeine"]);
+  const caffeine = { name: "Caffeine", inputs: ["Pages/Ideas.md", "Pages/Notes.md"] };
+  assert.deepStrictEqual(synth.synthesisProblems(notes, withCaffeine, [current, caffeine], SYN), [], "a current synthesis passes");
+  assert.deepStrictEqual(synth.synthesisProblems(notes, withCaffeine, [{ name: "Globex", inputs: ["Pages/Memo.md", "Pages/Old.md"] }, caffeine], SYN), [
+    "Globex: synthesis out of date (+ Daily/2026-01-01.md, − Pages/Old.md)",
+  ]);
+  assert.deepStrictEqual(synth.synthesisProblems(notes, withCaffeine, [current, caffeine, { name: "Gone", inputs: [] }], SYN), ["Gone: synthesis for a page that doesn't exist"]);
+  assert.deepStrictEqual(synth.synthesisProblems(notes, pages, [], { ...SYN, min: 3 }), [], "min is a setting");
+});
+test("check-vault: enforces syntheses only in a vault with a .synthesis folder", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
+  fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
+  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  fs.appendFileSync(path.join(tmp, "Pages/Ideas.md"), "\n- [[Globex]] could sponsor\n");
+  fs.appendFileSync(path.join(tmp, "Pages/Finance.md"), "\n- [[Globex]] invoice\n");
+  assert.equal(run().status, 0, "no .synthesis folder: not checked");
+  fs.mkdirSync(path.join(tmp, ".synthesis"));
+  let r = run();
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout + r.stderr, /Globex: 2 notes link to it but it has no synthesis/);
+  fs.writeFileSync(path.join(tmp, ".synthesis/Globex.md"), '---\nupdated: 2026-01-05\ninputs:\n  - "Pages/Finance.md"\n  - "Pages/Ideas.md"\n---\nSummary.\n');
+  r = run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  fs.writeFileSync(path.join(tmp, "Pages/Globex note.md"), '---\ntype: note\nparent: "[[Globex]]"\ncreated: 2026-01-05\n---\n- [[Globex]] moved offices\n');
+  r = run();
+  assert.match(r.stdout + r.stderr, /Globex: synthesis out of date \(\+ Pages\/Globex note\.md\)/);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 test("media: audio chunks end at the quietest point and cover everything", () => {
