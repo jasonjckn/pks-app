@@ -8,6 +8,9 @@ how it builds, tests, releases and guards privacy; read it before changing any o
 - Before every push: `npm test`, `npm run e2e` when the plugin changed (every check passes; CI
   won't release otherwise), the privacy scan with the vault's denylist when a vault is at hand,
   then the `pii-scan` agent on the commits being pushed.
+- 100% TypeScript: no JS or shell except the one-line launchers Git and the environment need
+  (`.githooks/pre-commit`, `.claude/setup.sh`). Vault repos hold no code: whatever a vault runs
+  (reminders, vault checks) lives here, generic, configured by inputs.
 - Plugin code: strict TypeScript in `plugin/src/main.ts`; tooling and tests are erasable-syntax TS
   run by Node, with JSDoc or TS types on everything new.
 - A user-visible plugin change bumps `version` in `manifest.json` (semver), which releases it.

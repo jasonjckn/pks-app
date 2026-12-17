@@ -6,7 +6,7 @@
   "engines": { "node": ">=22.18" },
   "scripts": {
     "build": "node scripts/build.mts",
-    "typecheck": "node scripts/typecheck.js",
+    "typecheck": "node scripts/typecheck.mts",
     "test": "node --test-reporter=spec test/unit.mts",
     "e2e": "node --test-reporter=spec test/e2e.mts",
     "privacy": "node scripts/privacy-scan.mts",

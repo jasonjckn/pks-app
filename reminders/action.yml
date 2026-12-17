@@ -1,0 +1,63 @@
+# PKS reminders as a GitHub Action: push a phone alert (ntfy) for open tasks with
+# `due: YYYY-MM-DD [HH:MM]` and mirror them to Google Calendar. Logic: reminders.mts beside this file.
+# A vault calls it from its own workflow, which owns the schedule and the secrets:
+#
+#   on: { schedule: [{ cron: "7 13-23,0-6 * * *" }], push: { branches: [main], paths: ["Pages/**", "Daily/**"] } }
+#   permissions: { contents: write }
+#   jobs:
+#     check:
+#       runs-on: ubuntu-latest
+#       steps:
+#         - uses: actions/checkout@v4
+#         - uses: jasonjckn/pks-app/reminders@<release>
+#           with: { ntfy-topic: "${{ secrets.NTFY_TOPIC }}", vault-name: my-vault, time-zone: Europe/Paris }
+#
+# State (what was alerted on which day) lives on the vault repo's branch `reminders-state`, never on main.
+name: PKS reminders
+description: Phone alerts and Google Calendar events for open tasks with a due date in a PKS vault
+inputs:
+  ntfy-topic: { description: "ntfy.sh topic the phone subscribes to (keep it secret)", required: true }
+  vault-name: { description: "The vault's name in Obsidian, for obsidian:// links", required: true }
+  time-zone: { description: "IANA time zone due times are in, e.g. America/Los_Angeles", required: true }
+  gcal-sa-json: { description: "Google service account key (JSON); calendar sync is off without it", required: false, default: "" }
+  gcal-calendar-id: { description: "Calendar the service account may edit", required: false, default: "" }
+  test: { description: "Send a test alert", required: false, default: "false" }
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with: { node-version: 22 }
+    - name: Check out the state branch
+      shell: bash
+      run: |
+        if git fetch --depth=1 origin reminders-state; then
+          git worktree add .state FETCH_HEAD
+        else
+          git worktree add --orphan -b reminders-state .state
+        fi
+    - name: Alert and sync
+      shell: bash
+      env:
+        NTFY_TOPIC: ${{ inputs.ntfy-topic }}
+        GCAL_SA_JSON: ${{ inputs.gcal-sa-json }}
+        GCAL_CALENDAR_ID: ${{ inputs.gcal-calendar-id }}
+      run: node "$GITHUB_ACTION_PATH/reminders.mts" --state .state/state.json --vault-name "${{ inputs.vault-name }}" --time-zone "${{ inputs.time-zone }}" ${{ inputs.test == 'true' && '--test' || '' }}
+    - name: Save state
+      if: always()
+      shell: bash
+      working-directory: .state
+      run: |
+        [ -f state.json ] || exit 0
+        git add state.json
+        git diff --cached --quiet && exit 0
+        git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "reminder state"
+        git push origin HEAD:reminders-state
+    - name: Alert that the check failed
+      if: failure()
+      shell: bash
+      env:
+        NTFY_TOPIC: ${{ inputs.ntfy-topic }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        curl -sS --fail --retry 3 -H "Title: PKS reminder check failed" -H "Tags: warning" -H "Priority: high" \
+          -H "Click: $RUN_URL" -d "Reminders may not arrive. Tap to see the run." "https://ntfy.sh/$NTFY_TOPIC"

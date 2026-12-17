@@ -13,12 +13,13 @@ import os from "node:os";
 import type * as Plugin from "../plugin/src/main.ts";
 import { scanText, pathFindings, scan, mask } from "../scripts/privacy-scan.mts";
 import { newVault } from "../scripts/new-vault.mts";
+import * as rem from "../reminders/reminders.mts";
 
 type Core = typeof Plugin._core;
 
 const root = path.resolve(import.meta.dirname, "..");
 const require = createRequire(import.meta.url);
-for (const step of ["scripts/typecheck.js", "scripts/build.mts"]) { // a type error or a failed build stops here, before any test runs
+for (const step of ["scripts/typecheck.mts", "scripts/build.mts"]) { // a type error or a failed build stops here, before any test runs
   const r = spawnSync(process.execPath, [path.join(root, step)], { stdio: "inherit" });
   if (r.status !== 0) process.exit(1);
 }
@@ -205,7 +206,7 @@ test("privacy scan: this repo is clean", () => {
   assert.deepStrictEqual(scan().map(f => `${f.file}:${f.line} ${f.rule}`), []);
 });
 
-test("new vault: template, today's Home, three plugins", { skip: !fs.existsSync(path.join(root, ".tools/brat/main.js")) && "run scripts/tools.sh first" }, () => {
+test("new vault: template, today's Home, three plugins", { skip: !fs.existsSync(path.join(root, ".tools/brat/main.js")) && "run scripts/tools.mts first" }, () => {
   const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-")), "v");
   newVault(dir, { today: "2027-01-02", sources: {
     "pks-hierarchy": path.join(root, "dist"),
@@ -223,4 +224,86 @@ test("new vault: template, today's Home, three plugins", { skip: !fs.existsSync(
   const brat = JSON.parse(fs.readFileSync(path.join(dir, ".obsidian/plugins/obsidian42-brat/data.json"), "utf8"));
   assert.deepStrictEqual(brat.pluginList, ["jasonjckn/pks-app"]);
   assert.throws(() => newVault(dir), /not empty/);
+});
+
+/* ---- reminders (reminders/reminders.mts, run by a vault through reminders/action.yml) ---- */
+test("reminders: due syntax, 9 AM default, invalid dates, same parse as the plugin", () => {
+  assert.deepStrictEqual(rem.parseDue("Call the bank due: 2026-12-19"), { date: "2026-12-19", time: "09:00", text: "Call the bank" });
+  assert.deepStrictEqual(rem.parseDue("due: 2027-01-15 14:30 check [[X]]"), { date: "2027-01-15", time: "14:30", text: "check [[X]]" });
+  assert.deepStrictEqual(rem.parseDue("pay Due:2026-12-19 7:05"), { date: "2026-12-19", time: "07:05", text: "pay" });
+  for (const bad of ["no date", "due: 2026-02-31", "due: 2026-12-19 25:00", "overdue: 2026-12-19", "due: 2026-12-1"]) assert.equal(rem.parseDue(bad), null, bad);
+  for (const t of ["Call due: 2026-12-19", "x due: 2027-01-15 14:30 y", "due: 2026-02-31", "overdue: 2026-12-19", "a due:2026-12-19 7:05"])
+    assert.deepStrictEqual(core.taskDue(t), rem.parseDue(t), t);
+});
+test("reminders: only open tasks; stable keys; hidden folders and templates skipped", () => {
+  const body = "- [ ] A due: 2026-12-19\n- [x] B due: 2026-12-19\n\t* [ ] C due: 2026-12-20 08:00\n- D due: 2026-12-19\n- [ ] E";
+  const r = rem.remindersIn(body, "Pages/P.md");
+  assert.deepStrictEqual(r.map((x) => x.text), ["A", "C"]);
+  assert.equal(r[0].key, rem.remindersIn("- [ ] A due: 2027-03-01", "Pages/P.md")[0].key, "moving the date keeps the key");
+  assert.notEqual(r[0].key, rem.remindersIn("- [ ] A due: 2026-12-19", "Pages/Q.md")[0].key);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rem-"));
+  for (const [p, t] of [["Pages/A.md", "- [ ] a due: 2026-12-19"], ["Templates/T.md", "- [ ] t due: 2026-12-19"], [".state/x.md", "- [ ] s due: 2026-12-19"], ["CLAUDE.md", "- [ ] c due: 2026-12-19"], ["Daily/2026-12-16.md", "- [ ] d due: 2026-12-19"]]) {
+    fs.mkdirSync(path.dirname(path.join(tmp, p)), { recursive: true });
+    fs.writeFileSync(path.join(tmp, p), t);
+  }
+  assert.deepStrictEqual(rem.collectReminders(tmp).map((x: any) => x.path), ["Daily/2026-12-16.md", "Pages/A.md"]);
+});
+test("reminders: Los Angeles time, DST included", () => {
+  assert.equal(new Date(rem.zonedToUtc("2026-12-19", "09:00")).toISOString(), "2026-12-19T17:00:00.000Z");
+  assert.equal(new Date(rem.zonedToUtc("2026-07-01", "09:00")).toISOString(), "2026-07-01T16:00:00.000Z");
+  assert.equal(new Date(rem.zonedToUtc("2027-03-14", "09:00")).toISOString(), "2027-03-14T16:00:00.000Z"); // DST starts 2 AM that day
+  assert.deepStrictEqual(rem.zoned(Date.parse("2026-12-20T07:30:00Z")), { date: "2026-12-19", time: "23:30" });
+});
+test("reminders: alert on the due time, once a day, daily until checked off, catch up after missed runs", () => {
+  const [r] = rem.remindersIn("- [ ] A due: 2026-12-19", "Pages/P.md");
+  const at = (la: string) => rem.zonedToUtc(la.slice(0, 10), la.slice(11));
+  let st: any = { alerted: {} };
+  assert.equal(rem.owedAlerts([r], st, at("2026-12-19 08:59")).length, 0, "not before 9 AM");
+  assert.equal(rem.owedAlerts([r], st, at("2026-12-19 09:07")).length, 1, "at 9 AM");
+  assert.equal(rem.owedAlerts([r], st, at("2026-12-19 15:07")).length, 1, "a run missed at 9 still alerts later that day");
+  st = rem.nextState(st, [r], [r], at("2026-12-19 09:07"));
+  assert.deepStrictEqual(st.alerted, { [r.key]: "2026-12-19" });
+  assert.equal(rem.owedAlerts([r], st, at("2026-12-19 10:07")).length, 0, "at most once a day");
+  assert.equal(rem.owedAlerts([r], st, at("2026-12-20 00:07")).length, 0, "next day waits for 9 AM");
+  assert.equal(rem.owedAlerts([r], st, at("2026-12-20 09:07")).length, 1, "repeats the next day");
+  assert.equal(rem.owedAlerts([r], st, at("2026-12-22 00:07")).length, 1, "a whole missed day: alert at once");
+  assert.equal(rem.owedAlerts([], st, at("2026-12-20 09:07")).length, 0, "checked off: nothing");
+  assert.deepStrictEqual(rem.nextState(st, [], [], at("2026-12-20 09:07")).alerted, {}, "checked-off keys are dropped");
+  const [late] = rem.remindersIn("- [ ] B due: 2026-12-19 18:30", "Pages/P.md");
+  assert.equal(rem.owedAlerts([late], { alerted: {} }, at("2026-12-19 18:07")).length, 0);
+  assert.equal(rem.owedAlerts([late], { alerted: {} }, at("2026-12-19 19:07")).length, 1);
+});
+test("reminders: alert text is generic; calendar titles drop amounts and numbers", () => {
+  const rs = rem.remindersIn("- [ ] Pay $1,234.56 on card 4111-1111 conf ABC12345 due: 2026-12-19\n- [ ] B due: 2026-12-19", "Pages/Globex Bank.md");
+  const a = rem.alertFor(rs);
+  assert.equal(a.message, "2 reminders due. Tap to open.");
+  assert.equal(a.title, "PKS reminder");
+  assert.ok(!/\d{3}|Pay|Globex/.test(a.title + a.message), "no task text, amounts or page names");
+  assert.equal(a.click, "obsidian://open?vault=pks&file=Pages%2FGlobex%20Bank");
+  assert.equal(rem.scrubText("Pay $1,234.56 on card 4111-1111 conf ABC12345 to [[Globex Bank|Globex]] a@b.com https://x.y/z"), "Pay on card conf to Globex"); // privacy-ok: made-up address
+  assert.equal(rem.scrubText("check 2 plans, 1500 USD fee"), "check 2 plans, fee");
+});
+test("reminders: calendar plan inserts, patches, deletes and dedupes by key", () => {
+  const rs = rem.remindersIn("- [ ] A due: 2026-12-19\n- [ ] B due: 2026-12-20 10:00\n- [ ] C due: 2026-12-21", "Pages/P.md");
+  const [a, b] = rs.map(rem.eventFor);
+  assert.equal(a.start.dateTime, "2026-12-19T17:00:00.000Z");
+  const tag = (k: string) => ({ private: { pksKey: k } });
+  const ops = rem.calendarPlan(rs, [
+    { id: "1", summary: a.summary, start: { dateTime: "2026-12-19T09:00:00-08:00" }, extendedProperties: tag(rs[0].key) }, // same instant: untouched
+    { id: "2", summary: "old title", start: b.start, extendedProperties: tag(rs[1].key) }, // patched
+    { id: "3", summary: "dupe", start: b.start, extendedProperties: tag(rs[1].key) }, // duplicate: deleted
+    { id: "4", summary: "gone", start: b.start, extendedProperties: tag("checkedoff") }, // task gone: deleted
+  ]);
+  assert.deepStrictEqual(ops.map((o: any) => o.op + ":" + (o.id || o.event.summary)), ["patch:2", "delete:3", "delete:4", "insert:PKS: C"]);
+});
+test("reminders: the Action alerts on failure, keeps state off main, passes the vault's name and time zone", () => {
+  const act = fs.readFileSync(path.join(root, "reminders/action.yml"), "utf8");
+  assert.match(act, /using: composite/);
+  assert.match(act, /reminders-state/);
+  assert.match(act, /if: failure\(\)[\s\S]*ntfy\.sh/);
+  assert.match(act, /reminders\.mts" --state [^\n]*--vault-name "\$\{\{ inputs\.vault-name \}\}" --time-zone "\$\{\{ inputs\.time-zone \}\}"/);
+});
+test("check-vault passes on the e2e vault", () => {
+  const r = spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), path.join(root, "test/e2e-vault"), "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
 });

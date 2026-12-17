@@ -1,4 +1,4 @@
-/* Drive the real Obsidian desktop app (from scripts/tools.sh) under xvfb, through Playwright over
+/* Drive the real Obsidian desktop app (from scripts/tools.mts) under xvfb, through Playwright over
  * CDP, on a throwaway vault. Shared by the e2e tests (test/e2e.mts) and the README screenshots
  * (scripts/screenshots.mts).
  *   const app = await launch({ pages: "test/e2e-vault" });  ...  await app.stop();

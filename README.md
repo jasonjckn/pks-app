@@ -95,14 +95,38 @@ node scripts/screenshots.mts   # the README's screenshots, from a made-up demo v
   into `dist/main.js`, unminified so errors on a phone point at readable code.
 - Tests are TypeScript run directly by Node 22 (type stripping: erasable syntax only).
 - Tool versions (Obsidian, Roam Backlinks, BRAT, gitleaks) are pinned in `scripts/versions.json`;
-  `scripts/tools.sh` downloads them into `.tools/`.
+  `scripts/tools.mts` downloads them into `.tools/`.
+
+## Vault tools
+
+Everything a vault runs is code here, so a vault repo holds only notes and settings.
+
+- **Reminders** (`reminders/`): a GitHub composite action. A task line ending in
+  `due: YYYY-MM-DD [HH:MM]` sends an [ntfy](https://ntfy.sh) push on that day, then daily until
+  it is checked off, and can mirror to a Google Calendar. A vault's workflow pins a release:
+
+  ```yaml
+  - uses: actions/checkout@v4
+  - uses: jasonjckn/pks-app/reminders@0.13.0
+    with:
+      ntfy-topic: ${{ secrets.NTFY_TOPIC }}
+      vault-name: my-vault
+      time-zone: Europe/Berlin
+  ```
+
+  Dry run: `node reminders/reminders.mts --vault <vault> --dry-run`.
+- **`scripts/check-vault.mts <vault>`**: the vault's own rules (every page has a parent, only
+  Home is a root, no two pages share a name or alias, links resolve, Routing table matches
+  CLAUDE.md when the vault has one).
+- **`scripts/check-public.mts <vault>`**: the privacy scan on this repo with the vault's page
+  names as a denylist; run it before pushing here.
 
 ## Release
 
 Bump `version` in `manifest.json` and push to `main`. CI (`.github/workflows/ci.yml`) runs the
 checks and e2e in parallel; when both pass and no release has that version, it publishes one
 (tag = version, no `v`) with the `dist/` the checks built and notes from the commits since the
-previous release (`scripts/release-notes.sh`). Without a version bump, a push releases nothing.
+previous release (`scripts/release-notes.mts`). Without a version bump, a push releases nothing.
 
 ## Privacy
 

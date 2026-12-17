@@ -3,7 +3,7 @@
  *   node test/e2e.mts           -> screenshots in test/e2e-out/, exit 1 on failure
  * Builds first, then works on a throwaway vault: template/ (the setup every PKS vault starts from) with
  * the built plugin, Roam Backlinks (fetched by .claude/setup.sh) and the made-up pages in test/e2e-vault/.
- * Type-checked (`node scripts/typecheck.js`); page-side globals are declared in test/e2e-globals.d.ts.
+ * Type-checked (`node scripts/typecheck.mts`); page-side globals are declared in test/e2e-globals.d.ts.
  *
  * Node's built-in test runner: `before` starts one Obsidian, `after` stops it, and each `step(...)`
  * is a named test that runs in file order on that same app (later steps build on earlier state).
