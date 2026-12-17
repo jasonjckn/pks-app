@@ -12,6 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import type * as Plugin from "../plugin/src/main.ts";
 import { scanText, pathFindings, scan, mask } from "../scripts/privacy-scan.mts";
+import { denylist } from "../scripts/check-public.mts";
 import { newVault } from "../scripts/new-vault.mts";
 import * as rem from "../reminders/reminders.mts";
 import * as media from "../media/media.mts";
@@ -388,6 +389,15 @@ test("check-vault: enforces syntheses only in a vault with a .synthesis folder",
   fs.writeFileSync(path.join(tmp, "Pages/Globex note.md"), '---\ntype: note\nparent: "[[Globex]]"\ncreated: 2026-01-05\n---\n- [[Globex]] moved offices\n');
   r = run();
   assert.match(r.stdout + r.stderr, /Globex: synthesis out of date \(\+ Pages\/Globex note\.md\)/);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+test("check-public: denylist keeps private names, leaves out hubs and one-word topic notes", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
+  fs.mkdirSync(path.join(tmp, "Pages"));
+  const page = (name: string, type: string, extra = "") => fs.writeFileSync(path.join(tmp, `Pages/${name}.md`), `---\ntype: ${type}\n${extra}---\n`);
+  page("Finance", "hub"); page("Sleep", "note", "aliases: [Insomnia]\n"); page("Bike repair log", "note");
+  page("Sam Rivera", "person", "aliases: [Sammy]\n"); page("Mars", "company");
+  assert.deepStrictEqual(denylist(tmp), ["Bike repair log", "Mars", "Sam Rivera", "Sammy"]);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 test("media: audio chunks end at the quietest point and cover everything", () => {

@@ -1,6 +1,6 @@
 /* Scan this public repo for anything from a private vault, before pushing:
  *   node scripts/check-public.mts <vault> [--range A..B]
- * Builds a denylist from the vault (every page name and alias, except hubs, plus the name on the
+ * Builds a denylist from the vault (every page name and alias, except hubs and one-word topic notes, plus the name on the
  * vault's phone commits) and runs scripts/privacy-scan.mts with it. The denylist lives in a temp file
  * for the run only: it is never written into this repo. */
 import { execFileSync } from "node:child_process";
@@ -8,15 +8,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { scan, mask } from "./privacy-scan.mts";
 
-/** Page names and aliases worth matching (4+ characters), hubs left out: their names are generic. */
+/** Page names and aliases worth matching (4+ characters). Left out as generic: hubs, and one-word
+ * `type: note` topic pages (an idea such as "Sleep" or "Caffeine" names a concept, not something
+ * private, and would match ordinary code). People, companies, sources etc. are always in. */
 export function denylist(vault: string): string[] {
   const terms = new Set<string>();
   const pages = path.join(vault, "Pages");
   for (const f of fs.existsSync(pages) ? fs.readdirSync(pages).filter(f => f.endsWith(".md")) : []) {
     const text = fs.readFileSync(path.join(pages, f), "utf8");
     const fm = /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? "";
-    if (/^type:\s*hub\b/m.test(fm)) continue;
-    terms.add(f.slice(0, -3));
+    const name = f.slice(0, -3);
+    if (/^type:\s*hub\b/m.test(fm) || (/^type:\s*note\b/m.test(fm) && !/\s/.test(name))) continue;
+    terms.add(name);
     const a = /^aliases:\s*\[(.*)\]/m.exec(fm)?.[1];
     if (a) for (const x of a.split(",")) terms.add(x.trim().replace(/^["']|["']$/g, ""));
   }
