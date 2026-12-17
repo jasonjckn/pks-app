@@ -453,6 +453,21 @@ test("check-vault: enforces syntheses only in a vault with a .synthesis folder; 
   assert.match(r.stdout + r.stderr, /Globex: synthesis out of date \(\+ Pages\/Globex note\.md, ~ Pages\/Finance\.md\)/);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+test("check-vault: a topic page needs a synthesis from its first linking note", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
+  fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
+  fs.mkdirSync(path.join(tmp, ".synthesis"));
+  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  fs.writeFileSync(path.join(tmp, "Pages/Composting.md"), '---\ntype: topic\nparent: "[[Home]]"\ncreated: 2026-01-05\n---\n');
+  assert.equal(run().status, 0, "no note links to it yet");
+  fs.appendFileSync(path.join(tmp, "Pages/Ideas.md"), "\n- [[Composting]] in the yard\n");
+  const r = run();
+  assert.match(r.stdout + r.stderr, /Composting: a topic page notes link to, with no synthesis/);
+  const block = spawnSync(process.execPath, [path.join(root, "scripts/synthesis-inputs.mts"), tmp, "Composting", "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" }).stdout;
+  fs.writeFileSync(path.join(tmp, ".synthesis/Composting.md"), `---\nupdated: 2026-01-05\n${block}---\nSummary.\n`);
+  assert.equal(run().status, 0, "with its synthesis");
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
 test("check-public: denylist keeps private names, leaves out hubs and one-word topic notes", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
   fs.mkdirSync(path.join(tmp, "Pages"));

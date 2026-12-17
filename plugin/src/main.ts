@@ -47,7 +47,7 @@ const DAILY_DEFAULTS = { folder: "Daily", format: "YYYY-MM-DD", template: "Templ
 const DEFAULTS = {
   pagesFolder: "Pages",
   rootName: "Home",
-  types: ["note", "hub", "person", "company", "project", "place", "settlement", "document"],
+  types: ["note", "topic", "hub", "person", "company", "project", "place", "settlement", "document", "source"],
   expanded: [] as string[],
   /** hidden folder (Obsidian doesn't index dot folders) of synthesis files, one per page: `<folder>/<page name>.md` */
   synthesisFolder: ".synthesis",
