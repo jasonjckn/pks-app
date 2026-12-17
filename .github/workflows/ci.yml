@@ -49,8 +49,6 @@ jobs:
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      matrix: { shard: [1, 2, 3, 4] }
     permissions:
       contents: read
       actions: read # e2e-needed looks up the last passing run
@@ -80,11 +78,10 @@ jobs:
       - if: steps.need.outputs.run == 'true'
         run: node scripts/tools.mts
       - if: steps.need.outputs.run == 'true'
-        run: npm run e2e:serial
-        env: { E2E_SHARD: "${{ matrix.shard }}/4" }
+        run: npm run e2e
       - if: failure()
         uses: actions/upload-artifact@v7
-        with: { name: "e2e-out-${{ matrix.shard }}", path: test/e2e-out/, retention-days: 7 }
+        with: { name: e2e-out, path: test/e2e-out/, retention-days: 7 }
 
   release:
     needs: [check, e2e]

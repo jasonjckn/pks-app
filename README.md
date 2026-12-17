@@ -88,13 +88,17 @@ once, a minute after start, which a quick visit on a phone never reaches. Nothin
 ```sh
 .claude/setup.sh      # npm packages, pinned tools in .tools/, xvfb, the pre-commit hook
 npm test              # type check, build dist/, unit tests
-npm run e2e           # the plugin in the real Obsidian desktop app, under xvfb
+npm run e2e           # the plugin in the real Obsidian desktop app, under xvfb: 4 apps side by side
+npm run e2e:serial    # the same checks in one app, in order
 node scripts/screenshots.mts   # the README's screenshots, from a made-up demo vault
 ```
 
 - `plugin/src/main.ts` is the plugin: strict TypeScript, bundled by esbuild (`scripts/build.mts`)
   into `dist/main.js`, unminified so errors on a phone point at readable code.
 - Tests are TypeScript run directly by Node 22 (type stripping: erasable syntax only).
+- e2e steps are in 4 groups, each starting from a fresh vault (`test/e2e.mts` › Sharding);
+  `scripts/e2e-parallel.mts` runs one Obsidian per group, so a step may only use what earlier
+  steps of its own group made. Waits are `settle()`: until the app is idle, never a fixed sleep.
 - Tool versions (Obsidian, Roam Backlinks, BRAT, gitleaks) are pinned in `scripts/versions.json`;
   `scripts/tools.mts` downloads them into `.tools/`.
 
