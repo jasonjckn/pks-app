@@ -475,8 +475,10 @@ step("Name collisions", async () => {
   const bank = await read("Pages/Mercury (company).md");
   check(!!planet && /parent: "\[\[Home\]\]"/.test(planet) && /aliases: \[Mercury\]/.test(planet), "Different → creates Mercury (planet) under Home with alias Mercury");
   check(!!bank && /aliases:\s*\n\s*- Mercury/.test(bank) && !(await exists("Pages/Mercury.md")), "…renames the existing page to Mercury (company) with alias Mercury");
-  for (let i = 0; i < 20 && !(await read("Pages/Mercury notes.md")).includes("[[Mercury (company)|Mercury]]"); i++) await sleep(250); // link rewrite can lag the rename
-  check((await read("Pages/Mercury notes.md")).includes("[[Mercury (company)|Mercury]]"), "…and links to it now read [[Mercury (company)|Mercury]]");
+  // Obsidian rewrites links after the rename, in the background: slower on a CI runner, so wait up to 15 s
+  for (let i = 0; i < 60 && !(await read("Pages/Mercury notes.md")).includes("[[Mercury (company)|Mercury]]"); i++) await sleep(250);
+  const notes = await read("Pages/Mercury notes.md");
+  check(notes.includes("[[Mercury (company)|Mercury]]"), `…and links to it now read [[Mercury (company)|Mercury]] (got ${JSON.stringify((notes.match(/\[\[Mercury[^\]]*\]\]/g) || []).join(" "))})`);
   check(await page.evaluate(() => app.workspace.getActiveFile()?.path) === "Pages/Mercury (planet).md", "…and opens the new page");
   await shot("13-collision-created");
   const clashes = await page.evaluate(() => { const p = app.plugins.plugins["pks-hierarchy"]; return p.collisionError("x", "x-unique", []); });
