@@ -1,5 +1,5 @@
 /* Check a PKS vault: every parent: link resolves, Home is the only root, no two pages share a name
- * or alias, every [[link]] resolves, and (when the vault's CLAUDE.md has a ## Routing table) that the
+ * or alias, [[links]] name pages exactly (links to pages not made yet are allowed), and (when the vault's CLAUDE.md has a ## Routing table) that the
  * table and the vault's sections and .claude/skills match. Uses the plugin's own helpers from the
  * vault's installed main.js (what the phone runs), or --plugin FILE.
  *   node scripts/check-vault.mts <vault> [--plugin main.js]
@@ -128,16 +128,24 @@ test("vault: no two pages share a name or alias (qualified siblings may share th
   assert.deepStrictEqual(clashes, [], "name/alias collisions — qualify them, e.g. Mercury (bank) / Mercury (planet)");
 });
 
-test("vault: every [[wikilink]] resolves to a page or attachment", () => {
-  const missing: string[] = [];
+/* A [[link]] to a page that doesn't exist yet is fine: Obsidian keeps it as a link-only idea and
+ * creates the page (with the new-page wizard) when it's tapped. What fails is a link that misses a
+ * page it was meant for (same name in another case, or a page's alias, which Obsidian doesn't
+ * resolve) and an attachment link whose file is missing. */
+test("vault: [[links]] name pages exactly (link-only ideas allowed) and attachments exist", () => {
+  const bad: string[] = [];
+  const near = new Map<string, string>();
+  for (const pg of readPages()) for (const n of [pg.name, ...core.aliasList(pg.aliases)]) near.set(n.toLowerCase(), pg.name);
   const daily = path.join(vault, "Daily");
   for (const p of [...pages, ...(fs.existsSync(daily) ? fs.readdirSync(daily).map(f => "Daily/" + f) : [])]) {
     const txt = fs.readFileSync(path.join(vault, p), "utf8");
     for (const m of txt.matchAll(/\[\[([^\]|#]+)/g)) {
       const target = m[1].trim();
-      if (/\.(?!md$)\w+$/.test(target)) { if (!fs.existsSync(path.join(vault, "_attachments", target))) missing.push(`${p} -> ${target}`); continue; }
-      if (!byName.has(target)) missing.push(`${p} -> ${target}`);
+      if (/\.(?!md$)\w+$/.test(target)) { if (!fs.existsSync(path.join(vault, "_attachments", target))) bad.push(`${p} -> ${target} (missing attachment)`); continue; }
+      if (byName.has(target)) continue;
+      const page = near.get(target.toLowerCase());
+      if (page) bad.push(`${p} -> ${target} (link [[${page}]] instead)`);
     }
   }
-  assert.deepStrictEqual(missing, []);
+  assert.deepStrictEqual(bad, []);
 });

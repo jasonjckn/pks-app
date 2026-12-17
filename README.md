@@ -122,7 +122,8 @@ Everything a vault runs is code here, so a vault repo holds only notes and setti
   sherpa-onnx's Node addon, about 18x real time on 4 CPU cores). Needs ffmpeg, ImageMagick and
   poppler. `npm run media-selftest` runs them on real files (downloads the 480 MB model; not in CI).
 - **`scripts/check-vault.mts <vault>`**: the vault's own rules (every page has a parent, only
-  Home is a root, no two pages share a name or alias, links resolve, Routing table matches
+  Home is a root, no two pages share a name or alias, links name pages exactly (a link to a page that doesn't
+  exist yet is allowed: Obsidian creates it when tapped), attachments exist, Routing table matches
   CLAUDE.md when the vault has one).
 - **`scripts/check-public.mts <vault>`**: the privacy scan on this repo with the vault's page
   names as a denylist; run it before pushing here.

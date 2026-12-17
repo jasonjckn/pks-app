@@ -308,6 +308,19 @@ test("check-vault passes on the e2e vault", () => {
   const r = spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), path.join(root, "test/e2e-vault"), "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
 });
+test("check-vault allows links to pages not made yet, but not a near-miss of an existing page", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
+  fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
+  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  const page = path.join(tmp, "Pages/Ideas.md");
+  fs.appendFileSync(page, "\n- [[An idea with no page yet]]\n");
+  assert.equal(run().status, 0, "a link-only idea passes");
+  fs.appendFileSync(page, "- [[sam rivera]]\n");
+  const r = run();
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout + r.stderr, /sam rivera \(link \[\[Sam Rivera\]\] instead\)/);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
 test("media: audio chunks end at the quietest point and cover everything", () => {
   const sr = 100, x = new Float32Array(60 * sr).fill(0.5); // 60 s of loud signal
   x.fill(0, 20 * sr, 20 * sr + 20); // a 0.2 s gap at 20 s
