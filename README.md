@@ -115,6 +115,12 @@ Everything a vault runs is code here, so a vault repo holds only notes and setti
   ```
 
   Dry run: `node reminders/reminders.mts --vault <vault> --dry-run`.
+- **Media** (`media/media.mts`): tools for filing attachments, each installed on first use
+  (cache `~/.cache/pks-media`): `ocr <file>` (Tesseract; PDFs with a text layer skip OCR),
+  `preview <original> <out.jpg>` (JPEG, 800 px, under 150 KB; PDF page 1, HEIC, video frame) and
+  `transcribe <audio> [--timestamps]` (English speech, NVIDIA Parakeet TDT 0.6B v2 through
+  sherpa-onnx's Node addon, about 18x real time on 4 CPU cores). Needs ffmpeg, ImageMagick and
+  poppler. `npm run media-selftest` runs them on real files (downloads the 480 MB model; not in CI).
 - **`scripts/check-vault.mts <vault>`**: the vault's own rules (every page has a parent, only
   Home is a root, no two pages share a name or alias, links resolve, Routing table matches
   CLAUDE.md when the vault has one).

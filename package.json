@@ -9,6 +9,7 @@
     "typecheck": "node scripts/typecheck.mts",
     "test": "node --test-reporter=spec test/unit.mts",
     "e2e": "node --test-reporter=spec test/e2e.mts",
+    "media-selftest": "node --test-reporter=spec media/selftest.mts",
     "privacy": "node scripts/privacy-scan.mts",
     "new-vault": "node scripts/new-vault.mts"
   },

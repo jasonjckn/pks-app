@@ -17,5 +17,5 @@
       "moment": ["./node_modules/moment/moment.d.ts"]
     }
   },
-  "files": ["test/unit.mts", "test/e2e.mts", "test/e2e-globals.d.ts", "scripts/typecheck.mts", "scripts/tools.mts", "scripts/release-notes.mts", "scripts/pre-commit.mts", "scripts/setup.mts", "scripts/build.mts", "scripts/privacy-scan.mts", "scripts/new-vault.mts", "test/obsidian.mts", "scripts/screenshots.mts", "scripts/check-vault.mts", "reminders/reminders.mts", "scripts/check-public.mts"]
+  "files": ["test/unit.mts", "test/e2e.mts", "test/e2e-globals.d.ts", "scripts/typecheck.mts", "scripts/tools.mts", "scripts/release-notes.mts", "scripts/pre-commit.mts", "scripts/setup.mts", "scripts/build.mts", "scripts/privacy-scan.mts", "scripts/new-vault.mts", "test/obsidian.mts", "scripts/screenshots.mts", "scripts/check-vault.mts", "reminders/reminders.mts", "scripts/check-public.mts", "media/media.mts", "media/selftest.mts"]
 }

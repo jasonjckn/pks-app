@@ -14,6 +14,7 @@ import type * as Plugin from "../plugin/src/main.ts";
 import { scanText, pathFindings, scan, mask } from "../scripts/privacy-scan.mts";
 import { newVault } from "../scripts/new-vault.mts";
 import * as rem from "../reminders/reminders.mts";
+import * as media from "../media/media.mts";
 
 type Core = typeof Plugin._core;
 
@@ -306,4 +307,26 @@ test("reminders: the Action alerts on failure, keeps state off main, passes the 
 test("check-vault passes on the e2e vault", () => {
   const r = spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), path.join(root, "test/e2e-vault"), "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+test("media: audio chunks end at the quietest point and cover everything", () => {
+  const sr = 100, x = new Float32Array(60 * sr).fill(0.5); // 60 s of loud signal
+  x.fill(0, 20 * sr, 20 * sr + 20); // a 0.2 s gap at 20 s
+  const c = media.chunks(x, sr);
+  assert.equal(c[0][0], 0);
+  assert.ok(c[0][1] >= 20 * sr && c[0][1] <= 20 * sr + 20, `first cut at ${c[0][1] / sr} s`);
+  for (let i = 1; i < c.length; i++) assert.equal(c[i][0], c[i - 1][1], "chunks are contiguous");
+  assert.equal(c.at(-1)![1], x.length); // chunks() always returns at least one chunk for non-empty audio
+  assert.ok(c.every(([a, b]) => b - a <= 25 * sr), "no chunk over 25 s");
+  assert.deepEqual(media.chunks(new Float32Array(5 * sr), sr), [[0, 5 * sr]], "short memo is one chunk");
+});
+test("media: timestamps, preview sources, PDF text layer", () => {
+  assert.equal(media.stamp(0), "[00:00]");
+  assert.equal(media.stamp(754.9), "[12:34]");
+  assert.equal(media.previewSource("application/pdf"), "pdf");
+  assert.equal(media.previewSource("video/quicktime"), "video");
+  assert.equal(media.previewSource("image/heic"), "heic");
+  assert.equal(media.previewSource("image/jpeg"), "image");
+  assert.equal(media.hasTextLayer(" \n".repeat(500)), false);
+  assert.equal(media.hasTextLayer("Invoice ".repeat(20)), true);
+  assert.deepEqual(media.QUALITIES, [...media.QUALITIES].sort((a, b) => b - a), "qualities best first");
 });
