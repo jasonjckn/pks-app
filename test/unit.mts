@@ -321,6 +321,23 @@ test("check-vault allows links to pages not made yet, but not a near-miss of an 
   assert.match(r.stdout + r.stderr, /sam rivera \(link \[\[Sam Rivera\]\] instead\)/);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+test("check-vault: source page names follow <Author> – <Title> (<date>)", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
+  fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
+  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  const src = (name: string, author: string, date: string) => fs.writeFileSync(path.join(tmp, `Pages/${name}.md`), `---\ntype: source\nparent: "[[Home]]"\ncreated: 2026-01-05\nauthor: ${author}\ndate: ${date}\n---\n`);
+  src("Sam Rivera – Bike advice (2026-01-04)", '"[[Sam Rivera]]"', "2026-01-04");
+  assert.equal(run().status, 0, "a well-named source passes");
+  src("Bike advice from Sam (2026-01-04)", '"[[Sam Rivera]]"', "2026-01-04");
+  let r = run();
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout + r.stderr, /Bike advice from Sam \(2026-01-04\)\.md: name must be/);
+  fs.rmSync(path.join(tmp, "Pages/Bike advice from Sam (2026-01-04).md"));
+  src("Globex – Memo (2026-01-02)", '"[[Globex]]"', "2026-01-03");
+  r = run();
+  assert.match(r.stdout + r.stderr, /name says Globex \/ 2026-01-02, frontmatter says author Globex \/ date 2026-01-03/);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
 test("media: audio chunks end at the quietest point and cover everything", () => {
   const sr = 100, x = new Float32Array(60 * sr).fill(0.5); // 60 s of loud signal
   x.fill(0, 20 * sr, 20 * sr + 20); // a 0.2 s gap at 20 s
