@@ -230,7 +230,7 @@ function isUntouchedDay(text: string, filled: string) {
   return norm(text) === norm(filled);
 }
 
-/* where to drop the caret when a day opens for editing: end of the first section's text (Log) */
+/* where to drop the caret when a day opens for editing: end of the first section's text (Journal) */
 function caretOffset(body: string): number {
   const h = body.search(/^#{1,6} /m);
   if (h < 0) return body.replace(/\s+$/, "").length;

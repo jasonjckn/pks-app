@@ -54,7 +54,7 @@ export function demoVault(dir: string) {
   fs.mkdirSync(path.join(dir, "Daily"), { recursive: true });
   for (const [k, log] of Object.entries(daily)) {
     const d = day(Number(k));
-    fs.writeFileSync(path.join(dir, "Daily", `${d}.md`), `---\ntype: daily\ncreated: ${d}\n---\n\n## Log\n${log}\n`);
+    fs.writeFileSync(path.join(dir, "Daily", `${d}.md`), `---\ntype: daily\ncreated: ${d}\n---\n\n## Journal\n${log}\n`);
   }
 }
 
@@ -85,7 +85,7 @@ if (import.meta.main) {
     await sleep(1500);
     await page.evaluate(async (d) => {
       const f = app.vault.getAbstractFileByPath(`Daily/${d}.md`);
-      if (f) await app.vault.process(f as any, (t: string) => t.replace("## Log\n- \n", "## Log\n- Countertop samples arrived for [[Kitchen renovation]]\n\t- the honed one hides fingerprints\n- Idea: a shared tool library for the street\n"));
+      if (f) await app.vault.process(f as any, (t: string) => t.replace("## Journal\n- \n", "## Journal\n- Countertop samples arrived for [[Kitchen renovation]]\n\t- the honed one hides fingerprints\n- Idea: a shared tool library for the street\n"));
     }, day(0));
     await sleep(800);
 

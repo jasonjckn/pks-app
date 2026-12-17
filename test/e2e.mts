@@ -161,7 +161,7 @@ step("Daily stream", async () => {
       const filler = [1, 2, 3, 4, 5, 6].map((k) => `- seed line ${k}\n\t- detail ${k}\n`).join("");
       // the newest seeded day also carries a pks-due block, so an older day's blocks are checked
       const block = i === 2 ? "\n```pks-due\ndays: 30\n```\n" : "";
-      await app.vault.create(`Daily/${d}.md`, `---\ntype: daily\ncreated: ${d}\n---\n\n## Log\n- seed note for ${d}\n${filler}- [ ] seed task ${d}\n${block}`);
+      await app.vault.create(`Daily/${d}.md`, `---\ntype: daily\ncreated: ${d}\n---\n\n## Journal\n- seed note for ${d}\n${filler}- [ ] seed task ${d}\n${block}`);
     }
     return t;
   });
@@ -213,7 +213,7 @@ step("Daily stream", async () => {
   await page.keyboard.type("typed in the stream by e2e");
   await sleep(1200);
   const todayTxt = await page.evaluate((t) => app.vault.adapter.read(`Daily/${t}.md`).catch(() => ""), today);
-  check(todayTxt.includes("- typed in the stream by e2e"), "typing into today saves to Daily/<today>.md (in the Log bullet)");
+  check(todayTxt.includes("- typed in the stream by e2e"), "typing into today saves to Daily/<today>.md (in the Journal bullet)");
   check(/type: daily/.test(todayTxt) && /## Filed by Claude/.test(todayTxt) && /```pks-due/.test(todayTxt) && todayTxt.includes(`created: ${today}`), "new today note comes from Templates/Daily.md with the date filled in");
   await shot("07-stream-editing-today");
   await page.evaluate(() => document.activeElement && document.activeElement.blur());
@@ -268,7 +268,7 @@ step("Today row", async () => {
   await page.evaluate(async (t) => { const f = app.vault.getAbstractFileByPath(`Daily/${t}.md`); if (f) await app.vault.delete(f); await app.plugins.plugins["pks-hierarchy"].openToday(); }, today);
   await sleep(1200);
   const fresh = await page.evaluate((t) => app.vault.adapter.read(`Daily/${t}.md`).catch(() => ""), today);
-  check(/## Log/.test(fresh), "Today creates a missing daily note from Templates/Daily.md");
+  check(/## Journal/.test(fresh), "Today creates a missing daily note from Templates/Daily.md");
 });
 
 step("Empty days are deleted, like Roam", async () => {
@@ -279,7 +279,7 @@ step("Empty days are deleted, like Roam", async () => {
     const [empty, written] = [iso(101), iso(103)]; // days nothing else uses (the vault's real notes stay)
     const at = (d: string) => app.vault.getAbstractFileByPath(`Daily/${d}.md`);
     await app.vault.create(`Daily/${empty}.md`, p.newDayText(empty, tpl));
-    await app.vault.create(`Daily/${written}.md`, p.newDayText(written, tpl).replace("## Log\n- ", "## Log\n- wrote this"));
+    await app.vault.create(`Daily/${written}.md`, p.newDayText(written, tpl).replace("## Journal\n- ", "## Journal\n- wrote this"));
     // today: untouched and open in the editor
     const tf = at(t);
     if (tf) await app.vault.delete(tf);
@@ -304,7 +304,7 @@ step("Empty days are deleted, like Roam", async () => {
   const kept = await page.evaluate(async (t) => {
     const p = app.plugins.plugins["pks-hierarchy"];
     const f = (app.vault.getAbstractFileByPath(`Daily/${t}.md`) as TFile);
-    await app.vault.process(f, (s) => s.replace("## Log\n- ", "## Log\n- did a thing"));
+    await app.vault.process(f, (s) => s.replace("## Journal\n- ", "## Journal\n- did a thing"));
     await p.onHide(); await p.onShow();
     return !!app.vault.getAbstractFileByPath(`Daily/${t}.md`);
   }, today);
@@ -340,7 +340,7 @@ step("Empty days are deleted, like Roam", async () => {
     // unsaved typing in the open editor keeps it
     const v = (app.workspace.getMostRecentLeaf(app.workspace.rootSplit).view as MarkdownView);
     await p.refreshTodayState();
-    v.editor.setValue(v.editor.getValue().replace("## Log\n- ", "## Log\n- typing"));
+    v.editor.setValue(v.editor.getValue().replace("## Journal\n- ", "## Journal\n- typing"));
     const keptTyping = !p.hideToday();
     return { before, started, gone, keptTyping };
   }, today);
@@ -430,8 +430,8 @@ step("Linked references", async () => {
   const [lunchDay, ideasDay] = await freeDays(2);
   await page.evaluate(async ([a, b]) => {
     if (!app.plugins.enabledPlugins.has("roam-backlinks")) await app.plugins.enablePluginAndSave("roam-backlinks");
-    await app.vault.create(`Daily/${a}.md`, `---\ntype: daily\ncreated: ${a}\n---\n\n## Log\n- Lunch with [[Sam Rivera]]\n\t- he is moving to Denver\n\t- owes me $40\n- [[Ideas]]: build a shed\n\t- with a loft\n`);
-    await app.vault.create(`Daily/${b}.md`, `---\ntype: daily\ncreated: ${b}\n---\n\n## Log\n- [[Ideas]] for e2e\n\t- learn a faster keyboard\n`);
+    await app.vault.create(`Daily/${a}.md`, `---\ntype: daily\ncreated: ${a}\n---\n\n## Journal\n- Lunch with [[Sam Rivera]]\n\t- he is moving to Denver\n\t- owes me $40\n- [[Ideas]]: build a shed\n\t- with a loft\n`);
+    await app.vault.create(`Daily/${b}.md`, `---\ntype: daily\ncreated: ${b}\n---\n\n## Journal\n- [[Ideas]] for e2e\n\t- learn a faster keyboard\n`);
   }, [lunchDay, ideasDay]);
   await sleep(2000);
   check(await page.evaluate(() => !!app.plugins.plugins["roam-backlinks"]), "Roam Backlinks plugin loaded");
@@ -620,7 +620,7 @@ step("Tasks block: edit a task in place", async () => {
   // own fixture note, so the step doesn't depend on which of the vault's real tasks are still open
   const [taskDay] = await freeDays(1);
   const srcPath = `Daily/${taskDay}.md`;
-  await page.evaluate(async ([f, d]) => { await app.vault.create(f, `---\ntype: daily\ncreated: ${d}\n---\n\n## Log\n- e2e errands\n\t- [ ] e2e plan meals\n\t- [ ] e2e mail forwarding\n`); }, [srcPath, taskDay]);
+  await page.evaluate(async ([f, d]) => { await app.vault.create(f, `---\ntype: daily\ncreated: ${d}\n---\n\n## Journal\n- e2e errands\n\t- [ ] e2e plan meals\n\t- [ ] e2e mail forwarding\n`); }, [srcPath, taskDay]);
   await sleep(1500);
   const row = page.locator(".workspace-leaf.mod-active .pks-block .pks-task", { hasText: "e2e plan meals" }).first();
   await row.scrollIntoViewIfNeeded();

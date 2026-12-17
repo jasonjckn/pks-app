@@ -75,10 +75,10 @@ test("options + sanitize", () => {
   assert.strictEqual(core.sanitizeName(' Tax/Return: "2022" '), "Tax Return 2022");
 });
 test("splitFrontmatter", () => {
-  const txt = "---\ntype: daily\ncreated: 2026-12-12\n---\n\n## Log\n- a\n";
+  const txt = "---\ntype: daily\ncreated: 2026-12-12\n---\n\n## Journal\n- a\n";
   const r = core.splitFrontmatter(txt);
   assert.strictEqual(r.fm + r.body, txt);
-  assert.strictEqual(r.body, "\n## Log\n- a\n");
+  assert.strictEqual(r.body, "\n## Journal\n- a\n");
   assert.strictEqual(r.offset, 4);
   assert.deepStrictEqual(core.splitFrontmatter("no fm\n"), { fm: "", body: "no fm\n", offset: 0 });
   assert.strictEqual(core.splitFrontmatter("---\na: 1\n---").body, "");
@@ -93,7 +93,7 @@ test("streamDays: today first, newest first, no future, no dupes", () => {
   assert.deepStrictEqual(core.streamDays([], "2026-12-12"), ["2026-12-12"]);
 });
 test("isUntouchedDay: only the bare template counts as empty", () => {
-  const filled = "---\ntype: daily\ncreated: 2026-12-14\n---\n\n## Log\n- \n\n## Filed by Claude\n";
+  const filled = "---\ntype: daily\ncreated: 2026-12-14\n---\n\n## Journal\n- \n\n## Filed by Claude\n";
   assert.ok(core.isUntouchedDay(filled, filled));
   assert.ok(core.isUntouchedDay(filled.replace("- \n", "-\n") + "\n\n", filled), "trailing whitespace ignored");
   assert.ok(!core.isUntouchedDay(filled.replace("- \n", "- x\n"), filled), "a typed character keeps it");
@@ -101,9 +101,9 @@ test("isUntouchedDay: only the bare template counts as empty", () => {
   assert.ok(!core.isUntouchedDay(filled.replace("2026-12-14", "2026-12-13"), filled), "frontmatter edits keep it");
   assert.ok(core.isUntouchedDay("", ""), "no template: an empty file is empty");
 });
-test("caretOffset lands at the end of the Log section", () => {
-  const body = "\n## Log\n- \n\n## Filed by Claude\n- x\n";
-  assert.strictEqual(body.slice(0, core.caretOffset(body)), "\n## Log\n- ");
+test("caretOffset lands at the end of the Journal section", () => {
+  const body = "\n## Journal\n- \n\n## Filed by Claude\n- x\n";
+  assert.strictEqual(body.slice(0, core.caretOffset(body)), "\n## Journal\n- ");
   assert.strictEqual(core.caretOffset("plain text\n\n"), 10);
 });
 
@@ -364,7 +364,7 @@ test("synthesis: a page linked from enough notes needs one; out-of-date ones are
   const notes = [
     note("Pages/Globex.md", "- [[Globex]] itself, and [[Sam Rivera]]"),
     note("Pages/Memo.md", "- [[Globex]] memo"),
-    note("Daily/2026-01-01.md", "## Log\n- met [[Globex]]\n## Filed by Claude\n- [[Sam Rivera]] page\n- [[Initech]]"),
+    note("Daily/2026-01-01.md", "## Journal\n- met [[Globex]]\n## Filed by Claude\n- [[Sam Rivera]] page\n- [[Initech]]"),
     note("Daily/2026-01-02.md", "## Filed by Claude\n- [[Initech]]"),
     note("Pages/Ideas.md", "- [[Caffeine]] one\n- [[Caffeine]] two"),
     note("Pages/Notes.md", "- [[Caffeine]] three"),
@@ -374,7 +374,7 @@ test("synthesis: a page linked from enough notes needs one; out-of-date ones are
   assert.deepStrictEqual(core.synthesisProblems(notes, pages, new Map(), SYN), [
     "Caffeine: 2 notes link to it; make its page and its synthesis",
     "Globex: 2 notes link to it but it has no synthesis",
-  ], "Globex: Memo + the daily Log (not its own self-link); Sam Rivera and Initech only 1 counted note each; Caffeine twice in one note counts once");
+  ], "Globex: Memo + the daily Journal (not its own self-link); Sam Rivera and Initech only 1 counted note each; Caffeine twice in one note counts once");
   const all = new Set([...pages, "Caffeine"]);
   const caffeine: [string, string] = ["Caffeine", synthFile([fp("Pages/Ideas.md", "Caffeine"), fp("Pages/Notes.md", "Caffeine")])];
   const globex = (inputs: string[]) => new Map([caffeine, ["Globex", synthFile(inputs)]]);
