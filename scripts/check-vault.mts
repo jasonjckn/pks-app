@@ -152,7 +152,8 @@ test("vault: [[links]] name pages exactly (link-only ideas allowed) and attachme
 
 /* Source pages (`type: source`, one per imported input) are named `<Author> – <Title> (<YYYY-MM-DD>)`
  * so they can be found with a regex: the author exactly as the `author:` page (or plain value), one
- * spaced en dash, a title with no en dash or parentheses, and the `date:` in parentheses. */
+ * spaced en dash, a title with no en dash or parentheses, and the day of `date:` (when the source was
+ * created; it may carry a time) in parentheses. */
 const SOURCE_NAME = /^(.+?) – ([^–()]+) \((\d{4}-\d{2}-\d{2})\)$/;
 test("vault: source pages are named <Author> – <Title> (<date>) from their author: and date:", () => {
   const bad: string[] = [];
@@ -164,7 +165,7 @@ test("vault: source pages are named <Author> – <Title> (<date>) from their aut
     const author = field("author").replace(/^\[\[([^\]|#]+).*\]\]$/, "$1").trim(), date = field("date");
     const name = path.basename(p, ".md"), m = SOURCE_NAME.exec(name);
     if (!m) bad.push(`${p}: name must be "<Author> – <Title> (<YYYY-MM-DD>)"`);
-    else if (m[1] !== author || m[3] !== date) bad.push(`${p}: name says ${m[1]} / ${m[3]}, frontmatter says author ${author || "(none)"} / date ${date || "(none)"}`);
+    else if (m[1] !== author || m[3] !== date.slice(0, 10)) bad.push(`${p}: name says ${m[1]} / ${m[3]}, frontmatter says author ${author || "(none)"} / date ${date || "(none)"}`);
   }
   assert.deepStrictEqual(bad, []);
 });

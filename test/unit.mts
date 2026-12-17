@@ -326,7 +326,7 @@ test("check-vault: source page names follow <Author> – <Title> (<date>)", () =
   fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
   const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
   const src = (name: string, author: string, date: string) => fs.writeFileSync(path.join(tmp, `Pages/${name}.md`), `---\ntype: source\nparent: "[[Home]]"\ncreated: 2026-01-05\nauthor: ${author}\ndate: ${date}\n---\n`);
-  src("Sam Rivera – Bike advice (2026-01-04)", '"[[Sam Rivera]]"', "2026-01-04");
+  src("Sam Rivera – Bike advice (2026-01-04)", '"[[Sam Rivera]]"', "2026-01-04T09:31:00-08:00");
   assert.equal(run().status, 0, "a well-named source passes");
   src("Bike advice from Sam (2026-01-04)", '"[[Sam Rivera]]"', "2026-01-04");
   let r = run();
