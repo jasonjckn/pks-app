@@ -78,8 +78,9 @@ several). The Tree view (left sidebar) shows the hierarchy; pages without a pare
 `Templates/Page.md` in `template/` is a starting point for new pages. Star a page with the ☆ in its
 breadcrumb bar to add it to Shortcuts.
 
-**Updates:** BRAT checks for a new release each time Obsidian starts, on desktop and phone. Nothing
-else to do.
+**Updates:** with BRAT installed, the plugin asks it for new releases 10 seconds after Obsidian
+starts and whenever you come back to the app (at most once an hour). BRAT on its own checks only
+once, a minute after start, which a quick visit on a phone never reaches. Nothing to set up.
 
 ## Develop
 

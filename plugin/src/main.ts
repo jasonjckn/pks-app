@@ -12,7 +12,7 @@
  *   §7 Plugin: 7.1 setup/events/backlinks filter · 7.2 model · 7.3 refresh + live blocks ·
  *      7.4 daily notes · 7.5 shortcuts · 7.6 breadcrumbs · 7.7 tree actions + new pages ·
  *      7.8 name collisions · 7.9 moving pages · 7.10 new-page wizard · 7.11 block refs ·
- *      7.12 code blocks (pks-children, pks-due, pks-tasks)
+ *      7.12 code blocks (pks-children, pks-due, pks-tasks) · 7.13 updates sooner (BRAT)
  *   §8 Exports
  * New code goes in the matching section; a new feature that fits none gets its own § here.
  */
@@ -34,6 +34,9 @@ const CLEAN_EVERY_MS = 60 * 60 * 1000;
  * On return it is reopened only after the app has stayed visible this long, so a quick open-and-leave
  * doesn't recreate an empty file just in time for the next commit. */
 const SHOW_DELAY_MS = 3000;
+/** BRAT checks for plugin updates only once, 60 s after Obsidian starts (fixed in BRAT); we ask it sooner and on return to the app */
+const UPDATE_CHECK_DELAY_MS = 10 * 1000;
+const UPDATE_CHECK_EVERY_MS = 60 * 60 * 1000;
 /* What counts as a note: any markdown file except these top-level folders and root files.
  * Pages = notes minus the daily-notes folder (read from .obsidian/daily-notes.json). */
 const SKIP_FOLDERS = ["Templates", "_attachments", ".trash"];
@@ -1075,6 +1078,8 @@ class PksHierarchy extends Plugin {
   /** see refreshTodayState */
   todayState: { iso: string, path: string, filled: string, untouched: boolean } | null = null;
   todayGen = 0;
+  /** when checkUpdates last asked BRAT (ms) */
+  lastUpdateCheck = 0;
   /** live pks-* blocks, see registerBlock */
   blocks = new Set<{ el: HTMLElement, draw: () => any }>();
   _t: number | null = null;
@@ -1137,6 +1142,7 @@ class PksHierarchy extends Plugin {
       for (const ev of ["create", "modify", "delete", "rename"]) this.registerEvent(this.app.vault.on((ev as any), (f) => this.onDayFileEvent(f)));
       this.registerInterval(window.setInterval(() => this.refreshTodayState().catch(() => {}), 60000)); // midnight
       this.refreshTodayState().catch(() => {});
+      this.registerInterval(window.setTimeout(() => this.checkUpdates(), UPDATE_CHECK_DELAY_MS));
     });
   }
 
@@ -1357,7 +1363,10 @@ class PksHierarchy extends Plugin {
     if (document.visibilityState === "hidden") {
       this.hideToday(); // synchronous: before iOS can freeze the app
       this.dayOp(() => this.onHide());
-    } else this.showTimer = window.setTimeout(() => this.dayOp(() => this.onShow()), SHOW_DELAY_MS);
+    } else {
+      this.showTimer = window.setTimeout(() => this.dayOp(() => this.onShow()), SHOW_DELAY_MS);
+      this.checkUpdates(); // iOS mostly resumes Obsidian rather than restarting it, so BRAT's startup check rarely runs
+    }
   }
 
   /* Whether today's note is untouched, kept current from vault events so hideToday can decide
@@ -2023,6 +2032,20 @@ class PksHierarchy extends Plugin {
       ta.setSelectionRange(ta.value.length, ta.value.length);
       requestAnimationFrame(fit);
     });
+  }
+
+  /* ---- §7.13 updates sooner (BRAT) ----
+   * Ask BRAT, when it's installed, to install new releases now: 10 s after startup and whenever the
+   * app comes back, at most once an hour. Uses BRAT's own update call (not a public API), so if a
+   * BRAT version renames it this does nothing and BRAT's own startup check still runs.
+   * Returns whether it asked. */
+  checkUpdates(now = Date.now()): boolean {
+    const brat = (this.app as any).plugins?.plugins?.["obsidian42-brat"];
+    const run = brat?.betaPlugins?.checkForPluginUpdatesAndInstallUpdates;
+    if (typeof run !== "function" || now - this.lastUpdateCheck < UPDATE_CHECK_EVERY_MS) return false;
+    this.lastUpdateCheck = now;
+    Promise.resolve(run.call(brat.betaPlugins, false)).catch((e) => console.error("pks-hierarchy: BRAT update check", e));
+    return true;
   }
 }
 

@@ -636,6 +636,28 @@ step("Blocks and views stay current", async () => {
   check(await page.locator(".pks-tree .pks-tree-list[data-mark='1']").count() === 0, "a parent change redraws the Tree");
 });
 
+step("Updates sooner through BRAT", async () => {
+  // a stand-in for BRAT's update call (the test vault doesn't load BRAT)
+  const r = await page.evaluate((js) => {
+    const p = eval(js);
+    const calls: any[][] = [];
+    app.plugins.plugins["obsidian42-brat"] = { betaPlugins: { checkForPluginUpdatesAndInstallUpdates: (...a: any[]) => { calls.push(a); return Promise.resolve(); } } };
+    const t = Date.now();
+    p.lastUpdateCheck = 0;
+    const first = p.checkUpdates(t), again = p.checkUpdates(t + 60000), later = p.checkUpdates(t + 3600001);
+    p.lastUpdateCheck = 0;
+    p.onVisibility(); // the app coming back (visible)
+    const onReturn = calls.length;
+    delete app.plugins.plugins["obsidian42-brat"];
+    const without = (p.lastUpdateCheck = 0, p.checkUpdates());
+    return { first, again, later, onReturn, args: calls[0], without };
+  }, plugin);
+  check(r.first && r.args && r.args.length === 1 && r.args[0] === false, `asks BRAT to install updates quietly (${JSON.stringify(r.args)})`);
+  check(!r.again && r.later, "at most once an hour");
+  check(r.onReturn === 3, "coming back to the app asks again");
+  check(r.without === false, "does nothing without BRAT");
+});
+
 step("No plugin errors in the console", async () => {
   const ours = errors.filter((e) => /pks|hierarchy/i.test(e));
   check(ours.length === 0, `no plugin errors in console${ours.length ? ": " + ours.join(" | ") : ""}`);
