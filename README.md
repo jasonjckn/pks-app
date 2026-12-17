@@ -1,12 +1,55 @@
-# pks-app
+# PKS Hierarchy
 
-**PKS Hierarchy**, an Obsidian plugin for a Roam-style personal knowledge vault: a virtual
-hierarchy from `parent:` links (Tree sidebar, breadcrumbs, new child / move, new-page wizard,
-name-collision prompt), a Roam-style Daily stream, Shortcuts (starred pages), All pages, block
-refs, and `pks-children` / `pks-due` / `pks-tasks` blocks. Plus the vault template it is built for.
+[![ci](https://github.com/jasonjckn/pks-app/actions/workflows/ci.yml/badge.svg)](https://github.com/jasonjckn/pks-app/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/jasonjckn/pks-app?label=release)](https://github.com/jasonjckn/pks-app/releases/latest)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-This repo holds only the app. Notes live in each vault's own private repo; nothing from a vault
-belongs here (see Privacy).
+An Obsidian plugin that turns a flat folder of Markdown notes into a **Roam-style personal
+knowledge base with a real hierarchy**, built phone-first.
+
+![PKS Hierarchy on a phone: the Tree, a project page with breadcrumbs and children, and the Daily stream](docs/hero.jpg)
+
+Every page names its parent in frontmatter (`parent: "[[Projects]]"`, or several). The plugin
+builds a tree from those links, so pages can live in more than one place, and moving a page means
+editing one line, never moving a file.
+
+## Features
+
+| | |
+|---|---|
+| **Tree sidebar.** The whole hierarchy with indent guides, pinned Today / Daily stream / All pages rows, and Shortcuts for starred pages. Long-press a row to add a child, move it or give it a second parent. | <img src="docs/screenshots/tree.png" width="260" alt="Tree sidebar"> |
+| **Breadcrumbs and children.** Every page shows where it sits and what hangs under it, plus a ☆ to star it. `pks-children` blocks list children as a table with chosen fields. | <img src="docs/screenshots/page.png" width="260" alt="A project page"> |
+| **Daily stream.** Roam's daily notes page: today on top, older days below, loaded as you scroll, each editable in place. `pks-tasks` gathers open tasks from every note, `pks-due` shows deadlines and `due:` dates. | <img src="docs/screenshots/stream.png" width="260" alt="Daily stream"> |
+| **Name collisions, handled.** Creating a page whose name already exists asks: same thing, or something different? Different gives both pages Wikipedia-style qualifiers and rewrites links: `[[Mercury (bank)\|Mercury]]`. | <img src="docs/screenshots/name-clash.png" width="260" alt="Name-collision prompt"> |
+| **All pages.** Newest edit first, filter by name or alias, and an Unfiled chip for pages that still need a parent. | <img src="docs/screenshots/all-pages.png" width="260" alt="All pages"> |
+
+All screenshots are of a made-up demo vault, taken in real Obsidian at iPhone size by
+`scripts/screenshots.mts`.
+
+## How it's built
+
+```mermaid
+flowchart LR
+  src["plugin/src/main.ts<br/>strict TypeScript"] --> build["esbuild<br/>dist/main.js"]
+  build --> unit["unit tests<br/>Node test runner"]
+  build --> e2e["e2e: real Obsidian<br/>under xvfb, iPhone size"]
+  scan["privacy scan<br/>+ gitleaks"] --> rel
+  unit --> rel["GitHub release<br/>on a version bump"]
+  e2e --> rel
+  rel --> brat["BRAT updates every<br/>desktop and phone"]
+```
+
+- **One TypeScript file in numbered sections**, bundled by esbuild into readable CommonJS (no
+  minifying, so an error on a phone points at real code). Mobile-safe: the plugin's type check has
+  no Node types, so a desktop-only API is a compile error.
+- **Tests run what the phone runs.** Unit tests load the built `main.js`; 125 end-to-end checks drive
+  the real Obsidian desktop app in mobile mode over the Chrome DevTools Protocol, on a throwaway
+  vault of made-up pages.
+- **Releases are automatic.** CI runs checks and e2e in parallel, with npm and pinned tools cached;
+  a version bump in `manifest.json` publishes a release with notes from the commits since the last
+  one, and [BRAT](https://github.com/TfTHacker/obsidian42-brat) installs it on every device.
+- **Privacy by default.** The notes live in a separate private repo; this public one is guarded by a
+  pattern scan, gitleaks, a pre-commit hook and CI (see Privacy).
 
 ## Getting started
 
@@ -44,6 +87,7 @@ else to do.
 .claude/setup.sh      # npm packages, pinned tools in .tools/, xvfb, the pre-commit hook
 npm test              # type check, build dist/, unit tests
 npm run e2e           # the plugin in the real Obsidian desktop app, under xvfb
+node scripts/screenshots.mts   # the README's screenshots, from a made-up demo vault
 ```
 
 - `plugin/src/main.ts` is the plugin: strict TypeScript, bundled by esbuild (`scripts/build.mts`)
@@ -65,7 +109,8 @@ This repo is public. Guards, fastest first:
 
 1. `scripts/privacy-scan.mts`: fixed rules for personal data (emails, phone numbers, SSNs, card
    and account numbers), secrets, private links (Drive, calendar ids, ntfy topics, home paths)
-   and vault-shaped files (`Pages/`, `Daily/`, images, a vault's workspace or plugin settings).
+   and vault-shaped files (`Pages/`, `Daily/`, images outside `docs/`, a vault's workspace or plugin
+   settings).
    `--denylist F` adds a vault's own names; mark a deliberate fake example with `privacy-ok`.
 2. gitleaks (pinned), for secrets.
 3. The pre-commit hook (`.githooks/`, turned on by setup) runs both on staged files, with

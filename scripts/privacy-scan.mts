@@ -47,7 +47,7 @@ export function pathFindings(file: string): Finding[] {
   const out: Finding[] = [];
   const add = (rule: string) => out.push({ file, line: 0, rule, text: file });
   if (VAULT_DIRS.test(file)) add("vault-folder");
-  if (MEDIA.test(file)) add("media-file");
+  if (MEDIA.test(file) && !file.startsWith("docs/")) add("media-file"); // docs/: screenshots of the made-up demo vault (scripts/screenshots.mts)
   if (VAULT_CONFIG.test(file) && !ALLOWED_CONFIG.test(file)) add("vault-config");
   return out;
 }

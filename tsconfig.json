@@ -17,5 +17,5 @@
       "moment": ["./node_modules/moment/moment.d.ts"]
     }
   },
-  "files": ["test/unit.mts", "test/e2e.mts", "test/e2e-globals.d.ts", "scripts/typecheck.js", "scripts/build.mts", "scripts/privacy-scan.mts", "scripts/new-vault.mts"]
+  "files": ["test/unit.mts", "test/e2e.mts", "test/e2e-globals.d.ts", "scripts/typecheck.js", "scripts/build.mts", "scripts/privacy-scan.mts", "scripts/new-vault.mts", "test/obsidian.mts", "scripts/screenshots.mts"]
 }

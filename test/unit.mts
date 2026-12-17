@@ -197,6 +197,8 @@ test("privacy scan: vault-shaped paths fail", () => {
   assert.deepStrictEqual(rules(".obsidian/workspace.json"), ["vault-config"]);
   assert.deepStrictEqual(rules("template/.obsidian/plugins/obsidian42-brat/data.json"), []);
   assert.deepStrictEqual(rules("template/Pages/Home.md"), []);
+  assert.deepStrictEqual(rules("notes/photo.jpg"), ["media-file"]);
+  assert.deepStrictEqual(rules("docs/screenshots/tree.png"), []);
   assert.deepStrictEqual(rules("test/e2e-vault/Pages/Home.md"), []);
 });
 test("privacy scan: this repo is clean", () => {

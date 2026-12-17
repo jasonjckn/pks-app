@@ -13,22 +13,16 @@
  * page.evaluate() run inside Obsidian from their source text, which Node has already stripped. */
 import { test, before, after as afterAll, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync, execSync, type ChildProcess } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import os from "node:os";
-import http from "node:http";
-import { chromium, type Browser, type Page } from "playwright-core";
+import type { Page } from "playwright-core";
+import { launch, sleep, ROOT, type App } from "./obsidian.mts";
 import type { MarkdownView, TFile } from "obsidian";
 
 const __dirname = import.meta.dirname;
 
-const ROOT = path.resolve(__dirname, "..");
 const OUT = path.join(__dirname, "e2e-out");
-const TOOLS = path.join(ROOT, ".tools");
-const BIN = path.join(TOOLS, "obsidian-app", "obsidian");
-const PORT = 9333;
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** the step currently running */
 let current: TestContext | null = null;
@@ -45,63 +39,8 @@ const step = (name: string, fn: () => Promise<void>) => test(name, async (t) => 
   try { await fn(); } finally { await Promise.all(pending); current = null; }
 });
 
-/* The test vault: template/ plus the built plugin and the made-up pages in test/e2e-vault/. No real
- * notes are ever used, so tests don't depend on anyone's data and screenshots show nothing private.
- * Steps add their own daily notes. */
-function prepVault() {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-e2e-"));
-  const vault = path.join(tmp, "pks");
-  fs.cpSync(path.join(ROOT, "template"), vault, { recursive: true });
-  fs.cpSync(path.join(ROOT, "dist"), path.join(vault, ".obsidian/plugins/pks-hierarchy"), { recursive: true });
-  for (const f of ["main.js", "manifest.json", "styles.css"]) fs.copyFileSync(path.join(TOOLS, "roam-backlinks", f), path.join(vault, ".obsidian/plugins/roam-backlinks", f));
-  fs.cpSync(path.join(__dirname, "e2e-vault"), vault, { recursive: true });
-  fs.mkdirSync(path.join(vault, "Daily"), { recursive: true });
-  const cfg = path.join(tmp, "config", "obsidian");
-  fs.mkdirSync(cfg, { recursive: true });
-  fs.writeFileSync(path.join(cfg, "obsidian.json"), JSON.stringify({ vaults: { e2e: { path: vault, ts: Date.now(), open: true } } }));
-  return { tmp, vault, configHome: path.join(tmp, "config") };
-}
-
-function waitForCDP(timeoutMs: number) {
-  const end = Date.now() + timeoutMs;
-  return new Promise<void>((resolve, reject) => {
-    const tryOnce = () => http.get(`http://127.0.0.1:${PORT}/json/version`, (res) => { res.resume(); resolve(); })
-      .on("error", () => (Date.now() > end ? reject(new Error("Obsidian did not start (no CDP)")) : setTimeout(tryOnce, 500)));
-    tryOnce();
-  });
-}
-
-async function appPage(browser: Browser, timeoutMs = 30000): Promise<Page> {
-  const end = Date.now() + timeoutMs;
-  while (Date.now() < end) {
-    for (const ctx of browser.contexts()) for (const p of ctx.pages()) if (p.url().startsWith("app://")) return p;
-    await sleep(500);
-  }
-  throw new Error("Obsidian window not found");
-}
-
-async function waitReady(page: Page) {
-  await page.waitForFunction(() => window.app && app.workspace && app.workspace.layoutReady, null, { timeout: 30000 });
-  await sleep(1500);
-}
-
-/** Wait (through the reload) until the app is ready again in mobile mode; leaves `page` on the new window. */
-async function waitMobile(b: Browser): Promise<boolean> {
-  const end = Date.now() + 45000;
-  while (Date.now() < end) {
-    await sleep(1000);
-    try {
-      const p = await appPage(b, 5000);
-      const ok = await p.evaluate(() => !!(window.app && app.workspace && app.workspace.layoutReady && document.body.classList.contains("is-mobile")));
-      if (ok) { if (p !== page) { page = p; watch(page); } await sleep(1500); return true; }
-    } catch (e) { /* mid-reload: the old context is gone, try again */ }
-  }
-  return false;
-}
-
 // ---- shared app: started once before the steps, stopped after ----
-let proc: ChildProcess | null = null;
-let browser: Browser | null = null;
+let obsidian: App | null = null;
 let page: Page;
 const errors: string[] = []; // console + page errors seen in the app
 const setup: { loaded: boolean, mobile: boolean } = { loaded: false, mobile: false };
@@ -131,52 +70,25 @@ const freeDays = (n: number): Promise<string[]> => page.evaluate(([t, n]) => {
 }, ([today, n] as [string, number]));
 
 before(async () => {
-  if (!fs.existsSync(BIN)) throw new Error("Obsidian not installed — run: .claude/setup.sh");
   const b = spawnSync(process.execPath, [path.join(ROOT, "scripts/build.mts")], { stdio: "inherit" });
   if (b.status !== 0) throw new Error("build failed");
   fs.rmSync(OUT, { recursive: true, force: true }); fs.mkdirSync(OUT);
-  if (await waitForCDP(0).then(() => true, () => false)) throw new Error(`port ${PORT} is already in use — a previous Obsidian is still running`);
-  const { vault, configHome } = prepVault();
-  console.log("test vault:", vault);
-
-  proc = spawn("xvfb-run", ["-a", "-s", "-screen 0 1280x1000x24", BIN, "--no-sandbox", "--disable-gpu", `--remote-debugging-port=${PORT}`],
-    { env: { ...process.env, XDG_CONFIG_HOME: configHome }, stdio: ["ignore", "pipe", "pipe"], detached: true });
-  proc.stderr?.on("data", (d) => fs.appendFileSync(path.join(OUT, "obsidian.log"), d));
-  await waitForCDP(60000);
-  browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
-  page = await appPage(browser);
+  obsidian = await launch({ pages: path.join(__dirname, "e2e-vault"), log: path.join(OUT, "obsidian.log") });
+  console.log("test vault:", obsidian.vault);
+  page = obsidian.page;
   watch(page);
-  await waitReady(page);
-
-  // trust the vault's community plugins (first-open dialog), then make sure ours is on
-  const trust = page.getByText(/trust author/i).first();
-  if (await trust.isVisible().catch(() => false)) await trust.click();
-  await page.evaluate(async () => {
-    if (!app.plugins.isEnabled()) await app.plugins.setEnable(true);
-    if (!app.plugins.enabledPlugins.has("pks-hierarchy")) await app.plugins.enablePluginAndSave("pks-hierarchy");
-  });
-  setup.loaded = await page.waitForFunction(() => !!app.plugins.plugins["pks-hierarchy"], null, { timeout: 15000 }).then(() => true, () => false);
-
-  // emulate the phone
-  await page.setViewportSize({ width: 393, height: 852 });
-  // emulateMobile reloads the window. Calling it inside evaluate() makes the reload happen while
-  // Playwright still waits for the call to return ("Execution context was destroyed" / "Page
-  // crashed"), so schedule it and let evaluate() return first, then wait for the reloaded app.
-  // On a busy machine the reload can still win the race and reject this call; waitMobile below
-  // checks the result either way.
-  await page.evaluate(() => { setTimeout(() => app.emulateMobile && app.emulateMobile(true), 500); }).catch(() => {});
-  setup.mobile = await waitMobile(browser);
+  setup.loaded = obsidian.loaded;
+  // emulate the phone (reloads the window)
+  const p = await obsidian.toMobile();
+  setup.mobile = !!p;
+  if (p) { page = p; watch(page); }
 });
 
 afterAll(async () => {
   if (fs.existsSync(OUT)) fs.writeFileSync(path.join(OUT, "console-errors.txt"), errors.join("\n"));
-  if (browser) await browser.close().catch(() => {});
-  // kill the whole group: signalling only xvfb-run leaves Obsidian holding the CDP port,
-  // and the next run would silently attach to that stale instance (old plugin code).
-  if (proc && proc.pid) { try { process.kill(-proc.pid, "SIGTERM"); } catch (e) { proc.kill("SIGTERM"); } }
-  proc?.stdout?.destroy(); proc?.stderr?.destroy();
-  console.log("\nscreenshots in test/e2e-out/");
+  await obsidian?.stop();
 });
+
 
 step("Obsidian starts with the plugin at iPhone size", async () => {
   check(setup.loaded, "plugin loaded");
