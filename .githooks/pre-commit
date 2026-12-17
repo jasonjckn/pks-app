@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# This repo is public: scan what is about to be committed (scripts/privacy-scan.mts, then
+# gitleaks when scripts/tools.sh has installed it). .claude/setup.sh turns this hook on.
+set -euo pipefail
+root="$(git rev-parse --show-toplevel)"
+deny=(); [ -f "$root/.privacy-denylist" ] && deny=(--denylist "$root/.privacy-denylist")
+node "$root/scripts/privacy-scan.mts" --staged "${deny[@]}"
+if [ -x "$root/.tools/gitleaks" ]; then "$root/.tools/gitleaks" git --staged --no-banner --redact "$root"; fi

@@ -1,0 +1,24 @@
+{
+  "name": "pks-app",
+  "private": true,
+  "description": "PKS Hierarchy, an Obsidian plugin for a Roam-style vault with a virtual hierarchy, plus its build, tests and vault template",
+  "license": "MIT",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "build": "node scripts/build.mts",
+    "typecheck": "node scripts/typecheck.js",
+    "test": "node --test-reporter=spec test/unit.mts",
+    "e2e": "node --test-reporter=spec test/e2e.mts",
+    "privacy": "node scripts/privacy-scan.mts",
+    "new-vault": "node scripts/new-vault.mts"
+  },
+  "dependencies": {
+    "playwright-core": "^1.48.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "0.28.2",
+    "obsidian": "1.16.0",
+    "typescript": "7.0.2"
+  }
+}

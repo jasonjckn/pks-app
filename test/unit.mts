@@ -1,0 +1,224 @@
+/* Unit tests for the plugin's pure helpers (`_core`), run against the built main.js, so they test
+ * what the phone runs. Runs the type check first, then builds:
+ *   node test/unit.mts
+ * TypeScript that Node runs directly (it strips the types; no build step for the tests themselves).
+ * New tests: add a named `test(...)` using node:assert. */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import Module, { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import fs from "node:fs";
+import os from "node:os";
+import type * as Plugin from "../plugin/src/main.ts";
+import { scanText, pathFindings, scan, mask } from "../scripts/privacy-scan.mts";
+import { newVault } from "../scripts/new-vault.mts";
+
+type Core = typeof Plugin._core;
+
+const root = path.resolve(import.meta.dirname, "..");
+const require = createRequire(import.meta.url);
+for (const step of ["scripts/typecheck.js", "scripts/build.mts"]) { // a type error or a failed build stops here, before any test runs
+  const r = spawnSync(process.execPath, [path.join(root, step)], { stdio: "inherit" });
+  if (r.status !== 0) process.exit(1);
+}
+
+// main.js requires "obsidian", which only exists inside the app: stub what it touches at load time.
+const M: any = Module;
+const origLoad = M._load;
+class Base {}
+M._load = function (req: string, ...rest: any[]) {
+  if (req === "obsidian") return { Plugin: Base, ItemView: Base, Menu: Base, Modal: Base, FuzzySuggestModal: Base, Notice: Base, MarkdownView: Base, MarkdownRenderer: Base, MarkdownRenderChild: Base, Component: Base, TFile: Base, Platform: {}, moment: () => null, setIcon(){} };
+  return origLoad.call(this, req, ...rest);
+};
+/* the built plugin's pure helpers, typed by the source */
+const core: Core = require(path.join(root, "dist/main.js"))._core;
+
+test("parseLinkValues", () => {
+  assert.deepStrictEqual(core.parseLinkValues('[[Finance]]'), ["Finance"]);
+  assert.deepStrictEqual(core.parseLinkValues(['[[A|alias]]', 'B', '[[C#h]]', '', null]), ["A", "B", "C"]);
+  assert.deepStrictEqual(core.parseLinkValues(undefined), []);
+});
+test("cycle-safe graph + chain", () => {
+  const pages = [
+    { path: "A", name: "A", type: "", parents: ["B"] },
+    { path: "B", name: "B", type: "", parents: ["A"] },
+    { path: "C", name: "C", type: "", parents: ["C"] },
+  ];
+  const g = core.buildGraph(pages);
+  assert.deepStrictEqual(g.roots, ["C"]);
+  assert.deepStrictEqual(core.ancestorChain("A", g.byPath), ["B"]);
+  assert.deepStrictEqual([...core.descendants("A", g.children)].sort(), ["A", "B"]);
+});
+test("graph sig: same input in any order is equal; parents/stars/new pages change it", () => {
+  const sig = (ps: any[]) => core.buildGraph(ps).sig;
+  const a = { path: "A", name: "A", type: "hub", parents: [] }, b = { path: "B", name: "B", type: "", parents: ["A"] };
+  assert.equal(sig([a, b]), sig([b, a]));
+  assert.notEqual(sig([a, b]), sig([a, { ...b, parents: [] }]));
+  assert.notEqual(sig([a, b]), sig([a, { ...b, starred: true }]));
+  assert.notEqual(sig([a, b]), sig([a, b, { path: "C", name: "C", type: "", parents: ["A"] }]));
+});
+test("collectDue", () => {
+  const e = [{ path: "x", name: "X", frontmatter: { claim_deadline: "2027-01-12", final_hearing: "2027-02-19", filed: "2026-12-11" } },
+             { path: "y", name: "Y", frontmatter: { due: "2026-12-05", status: "done" } },
+             { path: "z", name: "Z", frontmatter: { due: "2026-12-08" } }];
+  const r = core.collectDue(e, "2026-12-11", 60);
+  assert.deepStrictEqual(r.map((x: any) => x.key), ["due", "claim_deadline"]);
+  assert.strictEqual(r[0].inDays, -3);
+  assert.strictEqual(core.collectDue(e, "2026-12-11", 70).length, 3);
+});
+test("options + sanitize", () => {
+  assert.deepStrictEqual(core.parseOptions("days: 14\nfields: a, b"), { days: "14", fields: "a, b" });
+  assert.strictEqual(core.sanitizeName(' Tax/Return: "2022" '), "Tax Return 2022");
+});
+test("splitFrontmatter", () => {
+  const txt = "---\ntype: daily\ncreated: 2026-12-12\n---\n\n## Log\n- a\n";
+  const r = core.splitFrontmatter(txt);
+  assert.strictEqual(r.fm + r.body, txt);
+  assert.strictEqual(r.body, "\n## Log\n- a\n");
+  assert.strictEqual(r.offset, 4);
+  assert.deepStrictEqual(core.splitFrontmatter("no fm\n"), { fm: "", body: "no fm\n", offset: 0 });
+  assert.strictEqual(core.splitFrontmatter("---\na: 1\n---").body, "");
+});
+test("fillTemplate", () => {
+  const fmt = (f: string) => `<${f}>`;
+  assert.strictEqual(core.fillTemplate("c: {{date:YYYY-MM-DD}} {{date}} {{ time }} {{title}}", "T", fmt), "c: <YYYY-MM-DD> <YYYY-MM-DD> <HH:mm> T");
+});
+test("streamDays: today first, newest first, no future, no dupes", () => {
+  assert.deepStrictEqual(core.streamDays(["2026-12-01", "2026-12-12", "2026-12-20", "2026-12-11", "2026-12-01"], "2026-12-12"),
+    ["2026-12-12", "2026-12-11", "2026-12-01"]);
+  assert.deepStrictEqual(core.streamDays([], "2026-12-12"), ["2026-12-12"]);
+});
+test("isUntouchedDay: only the bare template counts as empty", () => {
+  const filled = "---\ntype: daily\ncreated: 2026-12-14\n---\n\n## Log\n- \n\n## Filed by Claude\n";
+  assert.ok(core.isUntouchedDay(filled, filled));
+  assert.ok(core.isUntouchedDay(filled.replace("- \n", "-\n") + "\n\n", filled), "trailing whitespace ignored");
+  assert.ok(!core.isUntouchedDay(filled.replace("- \n", "- x\n"), filled), "a typed character keeps it");
+  assert.ok(!core.isUntouchedDay(filled + "- Filed: note\n", filled), "Claude's filing keeps it");
+  assert.ok(!core.isUntouchedDay(filled.replace("2026-12-14", "2026-12-13"), filled), "frontmatter edits keep it");
+  assert.ok(core.isUntouchedDay("", ""), "no template: an empty file is empty");
+});
+test("caretOffset lands at the end of the Log section", () => {
+  const body = "\n## Log\n- \n\n## Filed by Claude\n- x\n";
+  assert.strictEqual(body.slice(0, core.caretOffset(body)), "\n## Log\n- ");
+  assert.strictEqual(core.caretOffset("plain text\n\n"), 10);
+});
+
+test("inline task edits keep indent, bullet and checkbox", () => {
+  assert.strictEqual(core.taskText("\t- [ ] garden plan / seeds"), "garden plan / seeds");
+  assert.strictEqual(core.taskText("- plain bullet"), null);
+  assert.strictEqual(core.setTaskText("\t- [ ] garden plan / seeds", " garden plan:\nsee [[Sam Rivera]] "), "\t- [ ] garden plan: see [[Sam Rivera]]");
+  assert.strictEqual(core.setTaskText("  * [x] done", "still done"), "  * [x] still done");
+  assert.strictEqual(core.setTaskText("- [ ]", "new"), "- [ ] new");
+  assert.strictEqual(core.setTaskText("text", "x"), null);
+  const ls = ["- [ ] a", "- [ ] b", "x", "- [ ] b"];
+  assert.strictEqual(core.findTaskLine(ls, 1, "- [ ] b"), 1);
+  assert.strictEqual(core.findTaskLine(ls, 2, "- [ ] b"), 1);
+  assert.strictEqual(core.findTaskLine(["new line", ...ls], 3, "- [ ] b"), 2);
+  assert.strictEqual(core.findTaskLine(ls, 0, "- [ ] gone"), -1);
+});
+
+test("name collisions: matches, qualifiers, sibling aliases", () => {
+  assert.deepStrictEqual(core.splitQualified("Mercury (bank)"), { base: "Mercury", qualifier: "bank" });
+  assert.deepStrictEqual(core.splitQualified("2022 Tax Return"), { base: "2022 Tax Return", qualifier: null });
+  assert.strictEqual(core.qualifiedName("Alex", "climbing"), "Alex (climbing)");
+  const pages = [{ path: "a", name: "Mercury", aliases: [] }, { path: "b", name: "Mercury Bank Inc", aliases: ["MERC"] }];
+  assert.deepStrictEqual(core.findNameMatches("mercury", pages).map((m: any) => [m.path, m.via]), [["a", "name"]]);
+  assert.deepStrictEqual(core.findNameMatches("merc", pages).map((m: any) => [m.path, m.via]), [["b", "alias"]]);
+  assert.deepStrictEqual(core.findNameMatches("Mercury", pages, "a"), []);
+  // a page aliased with its own name is fine; a plain duplicate (any case) is not
+  assert.deepStrictEqual(core.findCollisions([{ name: "Robin", aliases: ["robin", "R"] }]), []);
+  assert.strictEqual(core.findCollisions([{ name: "Mercury", aliases: [] }, { name: "mercury", aliases: [] }]).length, 1);
+  assert.strictEqual(core.findCollisions([{ name: "Mercury", aliases: [] }, { name: "Mercury (planet)", aliases: ["Mercury"] }]).length, 1);
+  assert.strictEqual(core.findCollisions([{ name: "Venus", aliases: ["Star"] }, { name: "Sirius", aliases: ["star"] }]).length, 1);
+  // Wikipedia-style siblings may share the plain name as an alias
+  assert.deepStrictEqual(core.findCollisions([{ name: "Mercury (bank)", aliases: ["Mercury"] }, { name: "Mercury (planet)", aliases: ["Mercury"] }]), []);
+  assert.deepStrictEqual(core.aliasList(["A", "", null, " B "]), ["A", "B"]);
+});
+
+test("isParentMatch: hide parent: property lines in backlinks", () => {
+  assert.ok(core.isParentMatch("parent: [[People]]"));
+  assert.ok(core.isParentMatch("parent.1: [[Finance]]"));
+  assert.ok(!core.isParentMatch("parent meeting with [[People]]"));
+  assert.ok(!core.isParentMatch("company: [[Globex]]"));
+});
+
+test("shortcuts + all pages: starred, filter, newest first, relTime", () => {
+  assert.strictEqual(core.isStarred({ starred: true }), true);
+  assert.strictEqual(core.isStarred({ starred: "yes" }), true);
+  assert.strictEqual(core.isStarred({ starred: false }), false);
+  assert.strictEqual(core.isStarred(undefined), false);
+  const P = [
+    { name: "zeta", aliases: [], starred: true, mtime: 1, unfiled: false },
+    { name: "Alpha", aliases: ["AL"], starred: true, mtime: 3, unfiled: true },
+    { name: "Mercury (bank)", aliases: ["Mercury"], starred: false, mtime: 2, unfiled: false },
+  ];
+  assert.deepStrictEqual(core.shortcutList(P).map((p: any) => p.name), ["Alpha", "zeta"]);
+  assert.deepStrictEqual(core.filterPages(P, "").map((p: any) => p.name), ["Alpha", "Mercury (bank)", "zeta"]);
+  assert.deepStrictEqual(core.filterPages(P, "merc bank").map((p: any) => p.name), ["Mercury (bank)"]);
+  assert.deepStrictEqual(core.filterPages(P, "al").map((p: any) => p.name), ["Alpha"]);
+  assert.deepStrictEqual(core.filterPages(P, "", true).map((p: any) => p.name), ["Alpha"]);
+  const now = Date.UTC(2026, 11, 13, 12);
+  assert.strictEqual(core.relTime(now - 30e3, now), "just now");
+  assert.strictEqual(core.relTime(now - 5 * 60e3, now), "5m ago");
+  assert.strictEqual(core.relTime(now - 3 * 3600e3, now), "3h ago");
+  assert.strictEqual(core.relTime(now - 30 * 3600e3, now), "yesterday");
+  assert.strictEqual(core.relTime(now - 4 * 86400e3, now), "4d ago");
+  assert.strictEqual(core.relTime(Date.UTC(2026, 10, 1), now), "2026-11-01");
+});
+
+
+/* Privacy scan. Personal-looking values are assembled at run time, so this file scans clean itself. */
+const at = "@", dash = "-";
+test("privacy scan: catches personal data and secrets, passes placeholders", () => {
+  const rules = (t: string, deny?: string[]) => scanText("f.md", t, deny).map(f => f.rule);
+  assert.deepStrictEqual(rules(`mail jane.doe${at}gmail.com`), ["email"]);
+  assert.deepStrictEqual(rules(`mail x${at}example.com or 1234+bot${at}users.noreply.github.com`), []);
+  assert.deepStrictEqual(rules(`call (415) 867${dash}5309`), ["phone"]);
+  assert.deepStrictEqual(rules(`call 415${dash}555${dash}0142`), []); // 555-01xx is reserved for fiction
+  assert.deepStrictEqual(rules(`ssn 123${dash}45${dash}6789`), ["ssn"]);
+  assert.deepStrictEqual(rules("card " + ["4111", "1111", "1111", "1111"].join(" ")), ["long-number"]);
+  assert.deepStrictEqual(rules(`v1.2.3 and 2026-12-17 and 0.11.0`), []);
+  assert.deepStrictEqual(rules("key " + "ghp_" + "a".repeat(36)), ["api-key"]);
+  assert.deepStrictEqual(rules("cal " + "a1".repeat(16) + at + "group.calendar.google.com"), ["google-calendar-id"]);
+  assert.deepStrictEqual(rules("see https://drive.google.com/file/d/" + "x".repeat(33)), ["drive-link"]);
+  assert.deepStrictEqual(rules("push to https://ntfy.sh/" + "mytopic9"), ["ntfy-topic"]);
+  assert.deepStrictEqual(rules("open /Users/" + "jdoe/notes"), ["home-path"]);
+  assert.deepStrictEqual(rules("open /home/user/pks"), []);
+  assert.deepStrictEqual(rules("met Ana Lima today", ["ana lima"]), ["denylist"]);
+  assert.deepStrictEqual(rules(`fake jane${at}gmail.com privacy-ok`), []);
+  assert.strictEqual(mask("secretvalue"), "secr…");
+});
+test("privacy scan: vault-shaped paths fail", () => {
+  const rules = (f: string) => pathFindings(f).map(x => x.rule);
+  assert.deepStrictEqual(rules("Pages/Someone.md"), ["vault-folder"]);
+  assert.deepStrictEqual(rules("Daily/2026-12-17.md"), ["vault-folder"]);
+  assert.deepStrictEqual(rules("_attachments/scan.png"), ["vault-folder", "media-file"]);
+  assert.deepStrictEqual(rules(".obsidian/workspace.json"), ["vault-config"]);
+  assert.deepStrictEqual(rules("template/.obsidian/plugins/obsidian42-brat/data.json"), []);
+  assert.deepStrictEqual(rules("template/Pages/Home.md"), []);
+  assert.deepStrictEqual(rules("test/e2e-vault/Pages/Home.md"), []);
+});
+test("privacy scan: this repo is clean", () => {
+  assert.deepStrictEqual(scan().map(f => `${f.file}:${f.line} ${f.rule}`), []);
+});
+
+test("new vault: template, today's Home, three plugins", { skip: !fs.existsSync(path.join(root, ".tools/brat/main.js")) && "run scripts/tools.sh first" }, () => {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-")), "v");
+  newVault(dir, { today: "2027-01-02", sources: {
+    "pks-hierarchy": path.join(root, "dist"),
+    "roam-backlinks": path.join(root, ".tools/roam-backlinks"),
+    "obsidian42-brat": path.join(root, ".tools/brat"),
+  } });
+  assert.match(fs.readFileSync(path.join(dir, "Pages/Home.md"), "utf8"), /^created: 2027-01-02$/m);
+  for (const d of ["Daily", "_attachments", "Templates"]) assert.ok(fs.statSync(path.join(dir, d)).isDirectory(), d);
+  const enabled: string[] = JSON.parse(fs.readFileSync(path.join(dir, ".obsidian/community-plugins.json"), "utf8"));
+  for (const id of enabled) {
+    const m = JSON.parse(fs.readFileSync(path.join(dir, ".obsidian/plugins", id, "manifest.json"), "utf8"));
+    assert.strictEqual(m.id, id);
+    assert.ok(fs.statSync(path.join(dir, ".obsidian/plugins", id, "main.js")).size > 1000, id);
+  }
+  const brat = JSON.parse(fs.readFileSync(path.join(dir, ".obsidian/plugins/obsidian42-brat/data.json"), "utf8"));
+  assert.deepStrictEqual(brat.pluginList, ["jasonjckn/pks-app"]);
+  assert.throws(() => newVault(dir), /not empty/);
+});

@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "target": "es2022",
+    "lib": ["es2022", "dom"],
+    "module": "nodenext",
+    "types": ["node"],
+    "strict": false,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "paths": {
+      "obsidian": ["./node_modules/obsidian/obsidian.d.ts"],
+      "moment": ["./node_modules/moment/moment.d.ts"]
+    }
+  },
+  "files": ["test/unit.mts", "test/e2e.mts", "test/e2e-globals.d.ts", "scripts/typecheck.js", "scripts/build.mts", "scripts/privacy-scan.mts", "scripts/new-vault.mts"]
+}

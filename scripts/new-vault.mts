@@ -1,0 +1,54 @@
+/* Make a new PKS vault (pks2, a work vault, a test vault) with the same layout and plugins:
+ *   node scripts/new-vault.mts <dir>            plugins from their GitHub releases
+ *   node scripts/new-vault.mts <dir> --local    pks-hierarchy from this checkout's dist/ (builds it)
+ * Copies template/ (folders, Obsidian settings, Templates, a Home hub), then installs three
+ * community plugins: pks-hierarchy (latest release of this repo), Roam Backlinks and BRAT (the
+ * versions in scripts/versions.json). BRAT keeps pks-hierarchy up to date from this repo's
+ * releases, on desktop and phone. The vault's own rules (CLAUDE.md, sync, reminders) are the
+ * vault's to add: see README › New vault. */
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+const root = path.resolve(import.meta.dirname, "..");
+const versions: Record<string, string> = JSON.parse(fs.readFileSync(path.join(root, "scripts/versions.json"), "utf8"));
+const FILES = ["main.js", "manifest.json", "styles.css"];
+
+/** Where each plugin's three release files come from: a GitHub release download URL prefix, or a local dir. */
+export function sources(local: boolean): Record<string, string> {
+  return {
+    "pks-hierarchy": local ? path.join(root, "dist") : "https://github.com/jasonjckn/pks-app/releases/latest/download",
+    "roam-backlinks": `https://github.com/matsurimw/roam-backlinks/releases/download/${versions["roam-backlinks"]}`,
+    "obsidian42-brat": `https://github.com/tfthacker/obsidian42-brat/releases/download/${versions.brat}`,
+  };
+}
+
+function install(from: string, to: string) {
+  fs.mkdirSync(to, { recursive: true });
+  for (const f of FILES) {
+    const dest = path.join(to, f);
+    if (/^https:/.test(from)) execFileSync("curl", ["-fsSL", "--retry", "3", "-o", dest, `${from}/${f}`], { stdio: "inherit" });
+    else fs.copyFileSync(path.join(from, f), dest);
+  }
+}
+
+export function newVault(dir: string, opts: { local?: boolean; today?: string; sources?: Record<string, string> } = {}) {
+  if (fs.existsSync(dir) && fs.readdirSync(dir).length) throw new Error(`${dir} exists and is not empty`);
+  fs.cpSync(path.join(root, "template"), dir, { recursive: true });
+  for (const d of ["Daily", "_attachments"]) fs.mkdirSync(path.join(dir, d), { recursive: true });
+  const home = path.join(dir, "Pages/Home.md");
+  const today = opts.today ?? new Date().toISOString().slice(0, 10);
+  fs.writeFileSync(home, fs.readFileSync(home, "utf8").replace(/^created: .*$/m, `created: ${today}`));
+  if (opts.local) execFileSync(process.execPath, [path.join(root, "scripts/build.mts")], { stdio: "inherit" });
+  for (const [id, from] of Object.entries(opts.sources ?? sources(!!opts.local))) install(from, path.join(dir, ".obsidian/plugins", id));
+  // Obsidian rewrites workspace files on every open; a vault in git ignores them.
+  fs.writeFileSync(path.join(dir, ".gitignore"), ".obsidian/workspace*.json\n.trash/\n.DS_Store\n");
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  const dir = args.find(a => !a.startsWith("--"));
+  if (!dir) { console.error("usage: node scripts/new-vault.mts <dir> [--local]"); process.exit(2); }
+  newVault(path.resolve(dir), { local: args.includes("--local") });
+  console.log(`new vault at ${dir}: open it in Obsidian (Open folder as vault) and trust its plugins.`);
+}

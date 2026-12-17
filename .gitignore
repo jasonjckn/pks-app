@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.tools/
+test/e2e-out/
+*.AppImage
+.DS_Store
+.privacy-denylist

@@ -1,0 +1,95 @@
+# CI and releases. Three jobs; check and e2e run side by side, release waits for both.
+#   check    type check, build, unit tests, privacy scan, gitleaks (about half a minute)
+#   e2e      the plugin in the real Obsidian desktop app under xvfb (the slow one)
+#   release  on main, when manifest.json's version has no release yet: publishes the very
+#            main.js / manifest.json / styles.css that check built, with notes from the commits
+#            since the previous release. BRAT installs from these releases.
+# Speed: npm and the pinned tools (.tools/, scripts/versions.json) are cached; a newer push to
+# the same branch cancels the run before it; doc-only pushes skip CI.
+# Public repo, so Actions minutes are free.
+name: ci
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "LICENSE"]
+  pull_request:
+    paths-ignore: ["**.md", "LICENSE"]
+  workflow_dispatch:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 } # gitleaks reads the whole history
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - uses: actions/cache@v6
+        with:
+          path: .tools
+          key: tools-${{ runner.os }}-${{ hashFiles('scripts/versions.json', 'scripts/tools.sh') }}
+      - run: npm ci --no-audit --no-fund
+      - run: scripts/tools.sh
+      - run: npm test # type check, build into dist/, unit tests (privacy-scan and new-vault included)
+      - run: node scripts/privacy-scan.mts
+      - run: .tools/gitleaks git --no-banner --redact .
+      - uses: actions/upload-artifact@v7
+        with: { name: dist, path: dist/, retention-days: 7 }
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - uses: actions/cache@v6
+        with:
+          path: .tools
+          key: tools-${{ runner.os }}-${{ hashFiles('scripts/versions.json', 'scripts/tools.sh') }}
+      - name: xvfb and Electron libraries
+        run: |
+          command -v xvfb-run >/dev/null && exit 0
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends xvfb xauth libnss3 libgbm1 libgtk-3-0 libxss1 libasound2t64 libsecret-1-0
+      - run: npm ci --no-audit --no-fund
+      - run: scripts/tools.sh
+      - run: npm run e2e
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with: { name: e2e-out, path: test/e2e-out/, retention-days: 7 }
+
+  release:
+    needs: [check, e2e]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0, filter: "blob:none" } # tags and commit messages, no file contents
+      - id: v
+        run: |
+          v=$(jq -r .version manifest.json)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/$v" >/dev/null; then echo "new=false" >> "$GITHUB_OUTPUT"; else echo "new=true" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.v.outputs.new == 'true'
+        uses: actions/download-artifact@v8
+        with: { name: dist, path: dist }
+      - if: steps.v.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.v.outputs.version }}
+        run: |
+          prev=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          scripts/release-notes.sh "$prev" "$V" > notes.md
+          cat notes.md
+          gh release create "$V" dist/main.js dist/manifest.json dist/styles.css \
+            --target "$GITHUB_SHA" --title "$V" --notes-file notes.md

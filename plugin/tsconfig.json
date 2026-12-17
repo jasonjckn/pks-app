@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "noEmit": true,
+    "target": "es2022",
+    "lib": ["es2022", "dom", "dom.iterable"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "types": [],
+    "strict": true,
+    "noImplicitAny": false,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "paths": {
+      "obsidian": ["../node_modules/obsidian/obsidian.d.ts"],
+      "moment": ["../node_modules/moment/moment.d.ts"]
+    }
+  },
+  "include": ["src/**/*.ts"]
+}
