@@ -14,6 +14,7 @@ import type * as Plugin from "../plugin/src/main.ts";
 import { scanText, pathFindings, scan, mask } from "../scripts/privacy-scan.mts";
 import { denylist } from "../scripts/check-public.mts";
 import { newVault } from "../scripts/new-vault.mts";
+import { needsE2e } from "../scripts/e2e-needed.mts";
 import * as rem from "../reminders/reminders.mts";
 import * as media from "../media/media.mts";
 
@@ -460,4 +461,10 @@ test("parseSynthesis reads updated, inputs and the body", () => {
 test("synthesisDrift lists notes added and removed since", () => {
   assert.deepStrictEqual(core.synthesisDrift({ inputs: ["a", "b"], hashes: {} }, ["b", "c"]), { added: ["c"], removed: ["a"], changed: [] });
   assert.deepStrictEqual(core.synthesisDrift({ inputs: ["a"], hashes: {} }, ["a"]), { added: [], removed: [], changed: [] });
+});
+
+test("CI skips e2e only when nothing e2e loads changed", () => {
+  assert.equal(needsE2e(["README.md", "scripts/check-vault.mts", "media/media.mts", "test/unit.mts", "reminders/action.yml", ""]), false);
+  for (const f of ["plugin/src/main.ts", "manifest.json", "test/e2e.mts", "test/obsidian.mts", "scripts/plugin-core.mts", "reminders/reminders.mts", "template/Templates/Daily.md", "test/e2e-vault/Pages/Globex.md", "package-lock.json", "scripts/versions.json", ".github/workflows/ci.yml", "scripts/something-new.mts"])
+    assert.equal(needsE2e(["README.md", f]), true, f);
 });

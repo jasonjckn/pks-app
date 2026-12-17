@@ -1,6 +1,7 @@
 # CI and releases. Three jobs; check and e2e run side by side, release waits for both.
 #   check    type check, build, unit tests, privacy scan, gitleaks (about half a minute)
-#   e2e      the plugin in the real Obsidian desktop app under xvfb (the slow one)
+#   e2e      the plugin in the real Obsidian desktop app under xvfb (the slow one); passes at once
+#            when nothing e2e loads changed since the last passing run on main (scripts/e2e-needed.mts)
 #   release  on main, when manifest.json's version has no release yet: publishes the very
 #            main.js / manifest.json / styles.css that check built, with notes from the commits
 #            since the previous release. BRAT installs from these releases.
@@ -48,22 +49,36 @@ jobs:
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read # e2e-needed looks up the last passing run
     steps:
       - uses: actions/checkout@v7
+        with: { fetch-depth: 0, filter: "blob:none" } # history to diff against the last passing run
       - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm }
-      - uses: actions/cache@v6
+      - id: need
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/e2e-needed.mts
+      - if: steps.need.outputs.run == 'true'
+        uses: actions/cache@v6
         with:
           path: .tools
           key: tools-${{ runner.os }}-${{ hashFiles('scripts/versions.json', 'scripts/tools.mts') }}
       - name: xvfb and Electron libraries
+        if: steps.need.outputs.run == 'true'
         run: |
           command -v xvfb-run >/dev/null && exit 0
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends xvfb xauth libnss3 libgbm1 libgtk-3-0 libxss1 libasound2t64 libsecret-1-0
-      - run: npm ci --no-audit --no-fund
-      - run: node scripts/tools.mts
-      - run: npm run e2e
+      - if: steps.need.outputs.run == 'true'
+        run: npm ci --no-audit --no-fund
+      - if: steps.need.outputs.run == 'true'
+        run: node scripts/tools.mts
+      - if: steps.need.outputs.run == 'true'
+        run: npm run e2e
       - if: failure()
         uses: actions/upload-artifact@v7
         with: { name: e2e-out, path: test/e2e-out/, retention-days: 7 }

@@ -80,7 +80,7 @@ several). The Tree view (left sidebar) shows the hierarchy; pages without a pare
 breadcrumb bar to add it to Shortcuts.
 
 **Updates:** with BRAT installed, the plugin asks it for new releases 10 seconds after Obsidian
-starts and whenever you come back to the app (at most once an hour). BRAT on its own checks only
+starts and whenever you come back to the app (at most every 5 minutes). BRAT on its own checks only
 once, a minute after start, which a quick visit on a phone never reaches. Nothing to set up.
 
 ## Develop
@@ -137,7 +137,8 @@ Everything a vault runs is code here, so a vault repo holds only notes and setti
 Bump `version` in `manifest.json` and push to `main`. CI (`.github/workflows/ci.yml`) runs the
 checks and e2e in parallel; when both pass and no release has that version, it publishes one
 (tag = version, no `v`) with the `dist/` the checks built and notes from the commits since the
-previous release (`scripts/release-notes.mts`). Without a version bump, a push releases nothing.
+previous release (`scripts/release-notes.mts`). Without a version bump, a push releases nothing. A push that changes nothing e2e loads (vault scripts, docs, unit tests) passes e2e at once
+(`scripts/e2e-needed.mts` compares it with the last passing run).
 
 ## Privacy
 

@@ -17,7 +17,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import type { Page } from "playwright-core";
-import { launch, sleep, ROOT, type App } from "./obsidian.mts";
+import { launch, settle, sleep, ROOT, type App } from "./obsidian.mts";
 import { loadCore } from "../scripts/plugin-core.mts";
 import type { MarkdownView, TFile } from "obsidian";
 
@@ -49,7 +49,9 @@ const watch = (p: Page) => {
   p.on("pageerror", (e) => errors.push(String(e)));
   p.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
 };
-const shot = async (name: string) => { await sleep(800); await page.screenshot({ path: path.join(OUT, `${name}.png`) }); console.log("     screenshot", name); };
+/** Wait until the app settles after an action, at most `ms` (the fixed wait this used to be). */
+const quiet = (ms: number) => settle(page, ms);
+const shot = async (name: string) => { await quiet(800); await page.screenshot({ path: path.join(OUT, `${name}.png`) }); console.log("     screenshot", name); };
 /** file text at vault path `f`, or null if missing */
 const read = (f: string): Promise<string | null> => page.evaluate((f) => app.vault.adapter.read(f).catch(() => null), f);
 const exists = (f: string): Promise<boolean> => page.evaluate((f) => !!app.vault.getAbstractFileByPath(f), f);
@@ -99,7 +101,7 @@ step("Obsidian starts with the plugin at iPhone size", async () => {
 step("Home page and breadcrumbs", async () => {
   // Home page: breadcrumbs, children block, due soon
   await page.evaluate(() => app.workspace.openLinkText("Home", "", false));
-  await sleep(1500);
+  await quiet(1500);
   check(await page.locator(".workspace-leaf.mod-active .pks-crumbs").count() > 0, "breadcrumb bar on Home");
   check(await page.locator(".workspace-leaf.mod-active .pks-crumb-line").count() === 0, "Home shows no breadcrumb line");
   check(await page.locator(".workspace-leaf.mod-active .pks-crumbs .pks-kids .pks-chip").count() >= 4, "Home shows child chips");
@@ -108,7 +110,7 @@ step("Home page and breadcrumbs", async () => {
 
   // a deep page: breadcrumb chain
   await page.evaluate(() => app.workspace.openLinkText("Globex – Doe v. Globex", "", false));
-  await sleep(1500);
+  await quiet(1500);
   const crumbs = await page.locator(".workspace-leaf.mod-active .pks-crumb-line").first().innerText().catch(() => "");
   const flat = crumbs.replace(/\s+/g, " ").trim();
   check(flat === "Home › Finance › Settlements", `breadcrumb chain is ancestors only (got: ${flat})`);
@@ -118,7 +120,7 @@ step("Home page and breadcrumbs", async () => {
 step("Tree view and new child page", async () => {
   // Tree view in the sidebar
   await page.evaluate(async () => { await app.commands.executeCommandById("pks-hierarchy:open-tree"); app.workspace.leftSplit.expand && app.workspace.leftSplit.expand(); });
-  await sleep(1500);
+  await quiet(1500);
   check(await page.locator(".pks-tree .pks-row").count() >= 4, "Tree shows rows");
   const guides = await page.evaluate(() => {
     const act = document.querySelector(".pks-tree-list .pks-row.is-active");
@@ -135,7 +137,7 @@ step("Tree view and new child page", async () => {
     const p = app.plugins.plugins["pks-hierarchy"];
     await p.createChild("Pages/Taxes.md", "2022 Tax Return");
   });
-  await sleep(1500);
+  await quiet(1500);
   const created = await page.evaluate(() => app.vault.adapter.read("Pages/2022 Tax Return.md").catch(() => ""));
   check(/parent: "\[\[Taxes\]\]"/.test(created), "new child page has parent: [[Taxes]]");
   await shot("04-new-child");
@@ -165,11 +167,11 @@ step("Daily stream", async () => {
     }
     return t;
   });
-  await sleep(800);
+  await quiet(800);
   await page.evaluate(async () => { await app.commands.executeCommandById("pks-hierarchy:open-tree"); app.workspace.leftSplit.expand(); });
-  await sleep(800);
+  await quiet(800);
   await page.evaluate(() => document.querySelector(".pks-tree .pks-stream-row").click());
-  await sleep(2500);
+  await quiet(2500);
   check(await page.locator(".pks-tree .pks-stream-row.is-active").count() === 1, "Daily stream row opens the stream and is highlighted while it is open");
   const where = await page.evaluate(() => { const l = app.workspace.getLeavesOfType("pks-stream")[0]; return l ? { main: l.getRoot() === app.workspace.rootSplit, active: app.workspace.activeLeaf === l } : null; });
   check(!!where && where.main && where.active, `"Open daily stream" opens a main-area tab (got ${JSON.stringify(where)})`);
@@ -189,7 +191,7 @@ step("Daily stream", async () => {
   // lazy load
   const loadMore = async () => {
     await page.evaluate(() => { const el = document.querySelector(".pks-stream"); el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); });
-    await sleep(1500);
+    await quiet(1500);
   };
   await loadMore();
   const after = await days();
@@ -200,24 +202,24 @@ step("Daily stream", async () => {
   // tick a task inside a rendered day
   const seedDay = after[after.length - 1];
   await page.locator(`.pks-day[data-date="${seedDay}"] .pks-day-md input.task-list-item-checkbox`).first().click();
-  await sleep(1000);
+  await quiet(1000);
   const seedTxt = await page.evaluate((d) => app.vault.adapter.read(`Daily/${d}.md`), seedDay);
   check(/- \[x\] seed task/.test(seedTxt), "ticking a checkbox in the stream saves [x] to that day's file");
 
   // edit today inline: file is created from Templates/Daily.md on first edit
   await page.evaluate(() => { document.querySelector(".pks-stream").scrollTop = 0; });
-  await sleep(500);
+  await quiet(500);
   await page.locator(".pks-day.is-today .pks-day-body").click();
-  await sleep(500);
+  await quiet(500);
   check(await page.evaluate(() => document.activeElement && document.activeElement.matches(".pks-day.is-today textarea.pks-day-editor")), "tapping today opens an inline editor with focus");
   await page.keyboard.type("typed in the stream by e2e");
-  await sleep(1200);
+  await quiet(1200);
   const todayTxt = await page.evaluate((t) => app.vault.adapter.read(`Daily/${t}.md`).catch(() => ""), today);
   check(todayTxt.includes("- typed in the stream by e2e"), "typing into today saves to Daily/<today>.md (in the Journal bullet)");
   check(/type: daily/.test(todayTxt) && /## Filed by Claude/.test(todayTxt) && /```pks-due/.test(todayTxt) && todayTxt.includes(`created: ${today}`), "new today note comes from Templates/Daily.md with the date filled in");
   await shot("07-stream-editing-today");
   await page.evaluate(() => document.activeElement && document.activeElement.blur());
-  await sleep(1200);
+  await quiet(1200);
   check(await page.locator(".pks-day.is-today .pks-day-md").innerText().then((t) => t.includes("typed in the stream by e2e")), "leaving the editor shows today rendered again");
   check(await page.locator(".pks-day.is-today .pks-block").count() >= 2, "today renders its pks-tasks and pks-due blocks");
   await shot("08-stream-today-rendered");
@@ -225,27 +227,27 @@ step("Daily stream", async () => {
   // edit an older day inline
   const older = after[1];
   await page.locator(`.pks-day[data-date="${older}"] .pks-day-md h2`).first().click();
-  await sleep(400);
+  await quiet(400);
   await page.keyboard.type("\n- older day edit");
   await page.evaluate(() => document.activeElement && document.activeElement.blur());
-  await sleep(1200);
+  await quiet(1200);
   const olderTxt = await page.evaluate((d) => app.vault.adapter.read(`Daily/${d}.md`), older);
   check(olderTxt.includes("- older day edit") && /^---\ntype: daily/.test(olderTxt), `older day (${older}) is editable inline and keeps its frontmatter`);
 
   // tap a date header -> opens that note; Back returns to the stream at the same scroll
   await page.evaluate(() => { const el = document.querySelector(".pks-stream"); el.scrollTop = 600; });
-  await sleep(500);
+  await quiet(500);
   const y0 = await page.evaluate(() => document.querySelector(".pks-stream").scrollTop);
   const target = await page.evaluate(() => { const el = document.querySelector(".pks-stream"); const top = el.getBoundingClientRect().top;
     const t = [...document.querySelectorAll(".pks-day")].find((d) => d.querySelector(".pks-day-title").getBoundingClientRect().top > top + 10); return t && t.dataset.date; });
   // a tap that doesn't scroll first (Playwright's click() scrolls the target into view)
   await page.evaluate((t) => document.querySelector(`.pks-day[data-date="${t}"] .pks-day-title`).click(), target);
-  await sleep(1500);
+  await quiet(1500);
   check(await page.evaluate(() => app.workspace.getActiveFile()?.path), `tapping a date opens that day's note (${target})`);
   check(await page.evaluate((t) => app.workspace.getActiveFile()?.path === `Daily/${t}.md`, target), "…the right file");
   await shot("09-stream-opened-day");
   await page.evaluate(() => app.commands.executeCommandById("app:go-back"));
-  await sleep(2000);
+  await quiet(2000);
   const back = await page.evaluate(() => ({ type: app.workspace.activeLeaf.view.getViewType(), y: document.querySelector(".pks-stream")?.scrollTop }));
   check(back.type === "pks-stream" && Math.abs(back.y - y0) < 60, `Back returns to the stream at the same place (y ${y0} -> ${back.y})`);
   await shot("10-stream-back");
@@ -254,9 +256,9 @@ step("Daily stream", async () => {
 step("Today row", async () => {
   // ---- Today row: opens today's note itself in the editor ----
   await page.evaluate(async () => { await app.commands.executeCommandById("pks-hierarchy:open-tree"); app.workspace.leftSplit.expand(); });
-  await sleep(800);
+  await quiet(800);
   await page.evaluate(() => document.querySelector(".pks-tree .pks-today-row").click());
-  await sleep(2000);
+  await quiet(2000);
   const todayOpen = await page.evaluate(() => { const v = (app.workspace.getMostRecentLeaf(app.workspace.rootSplit).view as MarkdownView); return { type: v.getViewType(), path: v.file && v.file.path }; });
   check(todayOpen.type === "markdown" && todayOpen.path === `Daily/${today}.md`, `Today row opens Daily/<today>.md in the editor (got ${JSON.stringify(todayOpen)})`);
   check(await page.locator(".pks-tree .pks-today-row.is-active").count() === 1 && await page.locator(".pks-tree .pks-stream-row.is-active").count() === 0, "Today row is highlighted while today's note is open");
@@ -266,7 +268,7 @@ step("Today row", async () => {
   await shot("10c-today-note-dark-off");
   // fresh day: the Today row creates the note from the template
   await page.evaluate(async (t) => { const f = app.vault.getAbstractFileByPath(`Daily/${t}.md`); if (f) await app.vault.delete(f); await app.plugins.plugins["pks-hierarchy"].openToday(); }, today);
-  await sleep(1200);
+  await quiet(1200);
   const fresh = await page.evaluate((t) => app.vault.adapter.read(`Daily/${t}.md`).catch(() => ""), today);
   check(/## Journal/.test(fresh), "Today creates a missing daily note from Templates/Daily.md");
 });
@@ -354,38 +356,38 @@ step("Name collisions", async () => {
     await app.vault.create("Pages/Mercury.md", `---\ntype: company\nparent: "[[Companies]]"\ncreated: 2026-12-01\n---\n\nBank.\n`);
     await app.vault.create("Pages/Mercury notes.md", `---\ntype: note\nparent: "[[Finance]]"\ncreated: 2026-12-01\n---\n\nChecking account at [[Mercury]].\n`);
   });
-  await sleep(1500);
+  await quiet(1500);
   const modal = page.locator(".modal .pks-collision");
 
   // same thing -> opens the existing page and adds the new parent
   await page.evaluate((js) => eval(js).createChild("Pages/Finance.md", "mercury"), plugin);
-  await sleep(800);
+  await quiet(800);
   const q = await modal.locator(".pks-collision-q").innerText().catch(() => "");
   check(q === "“mercury” already exists (type: company, under Companies). Same thing, or something different?", `collision prompt asks same/different (got: ${q})`);
   check(!(await exists("Pages/mercury.md")), "nothing created before answering");
   await shot("11-collision-prompt");
   await modal.locator("button.pks-same").click();
-  await sleep(1200);
+  await quiet(1200);
   check(await page.evaluate(() => app.workspace.getActiveFile()?.path) === "Pages/Mercury.md", "Same → opens the existing Mercury");
   check(/\[\[Finance\]\]/.test(await read("Pages/Mercury.md")), "…and adds Finance as another parent");
   check((await page.evaluate(() => app.vault.getMarkdownFiles().filter((f) => /^mercury$/i.test(f.basename)).length)) === 1, "…and no duplicate page");
 
   // something different -> qualified new page + existing page renamed, links kept
   await page.evaluate((js) => eval(js).createChild("Pages/Home.md", "Mercury"), plugin);
-  await sleep(800);
+  await quiet(800);
   await modal.locator("button.pks-different").click();
-  await sleep(500);
+  await quiet(500);
   const suggested = await modal.locator("input.pks-new-name").inputValue();
   check(/^Mercury \(.+\)$/.test(suggested), `Different suggests a qualified name (got: ${suggested})`);
   check(await modal.locator("input.pks-rename").inputValue() === "Mercury (company)", "…and offers to qualify the existing page as Mercury (company)");
   await modal.locator("input.pks-new-name").fill("Mercury (company)");
-  await sleep(300);
+  await quiet(300);
   check((await modal.locator(".pks-error").innerText()).length > 0 && await modal.locator("button.pks-create").isDisabled(), "a name that would still clash is refused");
   await modal.locator("input.pks-new-name").fill("Mercury (planet)");
-  await sleep(300);
+  await quiet(300);
   await shot("12-collision-different");
   await modal.locator("button.pks-create").click();
-  await sleep(2500);
+  await quiet(2500);
   const planet = await read("Pages/Mercury (planet).md");
   const bank = await read("Pages/Mercury (company).md");
   check(!!planet && /parent: "\[\[Home\]\]"/.test(planet) && /aliases: \[Mercury\]/.test(planet), "Different → creates Mercury (planet) under Home with alias Mercury");
@@ -401,11 +403,11 @@ step("Name collisions", async () => {
 
   // plain name now matches both siblings by alias
   await page.evaluate((js) => eval(js).createChild("Pages/Home.md", "Mercury"), plugin);
-  await sleep(800);
+  await quiet(800);
   check(await modal.locator("button.pks-same").count() === 2, "typing plain Mercury again offers both qualified pages");
   await shot("14-collision-two-matches");
   await page.keyboard.press("Escape");
-  await sleep(400);
+  await quiet(400);
 
   // wizard: an empty page made from a [[link]] whose name is another page's alias
   await page.evaluate(async () => {
@@ -414,12 +416,12 @@ step("Name collisions", async () => {
     await app.vault.create("Pages/Element notes.md", `---\ntype: note\nparent: "[[Home]]"\ncreated: 2026-12-01\n---\n\nSee [[Quicksilver]].\n`);
     await app.vault.create("Pages/Quicksilver.md", "");
   });
-  await sleep(1500);
+  await quiet(1500);
   await page.evaluate(() => { const p = app.plugins.plugins["pks-hierarchy"]; p.finishWizard(app.vault.getAbstractFileByPath("Pages/Quicksilver.md"), null, "note"); });
-  await sleep(800);
+  await quiet(800);
   check(await modal.count() === 1, "wizard asks same/different when the name is an existing alias");
   await modal.locator("button.pks-same").click();
-  await sleep(1500);
+  await quiet(1500);
   check(!(await exists("Pages/Quicksilver.md")), "wizard Same → drops the empty duplicate");
   check((await read("Pages/Element notes.md")).includes("[[Mercury (planet)|Quicksilver]]"), "…and points its link at Mercury (planet)");
   check(await page.evaluate(() => app.workspace.getActiveFile()?.path) === "Pages/Mercury (planet).md", "…and opens Mercury (planet)");
@@ -433,13 +435,13 @@ step("Linked references", async () => {
     await app.vault.create(`Daily/${a}.md`, `---\ntype: daily\ncreated: ${a}\n---\n\n## Journal\n- Lunch with [[Sam Rivera]]\n\t- he is moving to Denver\n\t- owes me $40\n- [[Ideas]]: build a shed\n\t- with a loft\n`);
     await app.vault.create(`Daily/${b}.md`, `---\ntype: daily\ncreated: ${b}\n---\n\n## Journal\n- [[Ideas]] for e2e\n\t- learn a faster keyboard\n`);
   }, [lunchDay, ideasDay]);
-  await sleep(2000);
+  await quiet(2000);
   check(await page.evaluate(() => !!app.plugins.plugins["roam-backlinks"]), "Roam Backlinks plugin loaded");
   const bl = page.locator(".workspace-leaf.mod-active .embedded-backlinks");
   const toEnd = () => page.evaluate(() => { const s = document.querySelector(".workspace-leaf.mod-active .cm-scroller, .workspace-leaf.mod-active .markdown-preview-view"); if (s) s.scrollTop = s.scrollHeight; });
   const visibleMatches = () => bl.evaluate((e) => (Array.from(e.querySelectorAll(".search-result-file-match")) as HTMLElement[]).filter((m) => m.offsetParent).map((m) => m.innerText.trim()));
   await page.evaluate(() => app.workspace.openLinkText("Sam Rivera", "", false));
-  await sleep(3000); await toEnd(); await sleep(1000);
+  await quiet(3000); await toEnd(); await quiet(1000);
   let vis = await visibleMatches();
   check(vis.some((t) => /moving to Denver/.test(t)), "Sam Rivera shows the daily-note bullet with its children");
   check(!vis.some((t) => /^parent/.test(t)), `parent: lines are hidden (visible: ${vis.map((t) => t.slice(0, 30)).join(" | ")})`);
@@ -447,7 +449,7 @@ step("Linked references", async () => {
   check(await bl.evaluate((e) => Array.from(e.querySelectorAll(".search-result-file-match.pks-hidden")).some((m) => /^\s*parent/.test(m.textContent || ""))), "the parent: match is in the panel and hidden by pks-hierarchy (catches Roam Backlinks markup changes)");
   await shot("15-backlinks-person");
   await bl.locator(".search-result-file-match").filter({ hasText: "moving to Denver" }).first().click();
-  await sleep(1000);
+  await quiet(1000);
   const ta = page.locator(".bd-edit-input").first();
   check(await ta.count() === 1, "tapping a reference opens an in-place editor");
   await shot("16-backlinks-editing");
@@ -455,16 +457,16 @@ step("Linked references", async () => {
     await ta.evaluate((e: HTMLTextAreaElement) => { e.focus(); e.setSelectionRange(e.value.length, e.value.length); });
     await page.keyboard.type("\n\t- back in March");
     await page.locator(".bd-edit button").filter({ hasText: /^Save$/ }).first().click();
-    await sleep(1500);
+    await quiet(1500);
     check((await read(`Daily/${lunchDay}.md`)).includes("\t- owes me $40\n\t- back in March"), "in-place edit saved into the daily note, nested correctly");
   }
   await page.evaluate(() => app.workspace.openLinkText("People", "", false));
-  await sleep(3000); await toEnd(); await sleep(1000);
+  await quiet(3000); await toEnd(); await quiet(1000);
   vis = await visibleMatches();
   check(vis.length === 0, `People: children via parent: aren't repeated as mentions (visible: ${vis.join(" | ")})`);
   check(await bl.evaluate((e) => (Array.from(e.querySelectorAll(".bd-heads")) as HTMLElement[]).every((h) => !h.offsetParent)), "People: no empty section header left");
   await page.evaluate(() => app.workspace.openLinkText("Ideas", "", false));
-  await sleep(3000); await toEnd(); await sleep(1000);
+  await quiet(3000); await toEnd(); await quiet(1000);
   const it = await bl.innerText();
   check(/build a shed/.test(it) && /keyboard/.test(it), "Ideas lists the ideas bullets from both daily notes");
   await shot("16b-backlinks-ideas");
@@ -483,7 +485,7 @@ step("Synthesis panel", async () => {
     await a.write(".synthesis/Sam Rivera.md", `---\nupdated: 2026-01-02T03:04:00Z\ninputs:\n${inputs.map((i) => `  - "${i}"`).join("\n")}\n---\n\n## Summary\nSam is moving to Denver and works with [[Globex]].\n\n## Gaps\n- When he moves.\n`);
   }, inputs);
   await page.evaluate(() => app.workspace.openLinkText("Sam Rivera", "", false));
-  await sleep(2000);
+  await quiet(2000);
   const box = page.locator(".workspace-leaf.mod-active .pks-synthesis:visible");
   check(await box.count() === 1, "the page shows its synthesis");
   check(/Synthesis/.test(await box.first().innerText()) && /moving to Denver/.test(await box.first().innerText()), "…with title and rendered text");
@@ -497,16 +499,16 @@ step("Synthesis panel", async () => {
   const listed = inputs.map((i) => i.replace(/#[0-9a-f]{8}$/, "")).find((p) => p.startsWith("Pages/"))!;
   const before = (await read(listed))!;
   await page.evaluate(async (p) => { const f = app.vault.getAbstractFileByPath(p); await app.vault.process((f as any), (t) => t.replace(/^(?![a-z_]+:)(.*\[\[Sam Rivera\]\].*)$/m, "$1 (edited)")); }, listed);
-  await sleep(2500);
+  await quiet(2500);
   check(/1 note changed since/.test(await box.first().innerText()), `editing a linked bullet in ${listed} marks it out of date`);
   // …and an edit elsewhere in that note doesn't
   await page.evaluate(async ([p, t]) => { const f = app.vault.getAbstractFileByPath(p); await app.vault.modify((f as any), t + "\nUnrelated line.\n"); }, [listed, before]);
-  await sleep(2500);
+  await quiet(2500);
   check(await box.first().locator(".pks-synthesis-stale").count() === 0, "an edit elsewhere in the note leaves it current");
   await page.evaluate(async ([p, t]) => { const f = app.vault.getAbstractFileByPath(p); await app.vault.modify((f as any), t); }, [listed, before]);
   // a new note linking to the page marks the synthesis out of date
   await page.evaluate(async () => { await app.vault.create("Pages/Sam Rivera – Bike.md", "---\ntype: note\nparent: \"[[Sam Rivera]]\"\ncreated: 2026-01-03\n---\n\n- [[Sam Rivera]] lent me his bike\n"); });
-  await sleep(2500);
+  await quiet(2500);
   check(/1 note changed since/.test(await box.first().innerText()), "a new note linking to the page marks it out of date");
   // tapping its title folds it
   await box.first().locator(".pks-synthesis-head").click();
@@ -514,7 +516,7 @@ step("Synthesis panel", async () => {
   await box.first().locator(".pks-synthesis-head").click();
   // a link in it opens the page
   await box.first().locator("a.internal-link", { hasText: "Globex" }).click();
-  await sleep(1000);
+  await quiet(1000);
   check(await page.evaluate(() => app.workspace.getActiveFile()?.path) === "Pages/Globex.md", "a link in the synthesis opens its page");
   check(await page.locator(".workspace-leaf.mod-active .pks-synthesis").count() === 0, "a page without a synthesis file shows none");
   // renaming a page takes its synthesis file along
@@ -537,7 +539,7 @@ step("Shortcuts and All pages", async () => {
   await page.evaluate(() => { app.changeTheme("obsidian"); });
   const star = (sel) => page.locator(sel).first();
   await page.evaluate(() => app.workspace.openLinkText("Taxes", "", false));
-  await sleep(1500);
+  await quiet(1500);
   const pageStar = ".workspace-leaf.mod-active .pks-crumbs .pks-page-star";
   check(await page.locator(pageStar).count() >= 1, "page has a star next to its breadcrumbs");
   const box = await star(pageStar).boundingBox();
@@ -545,7 +547,7 @@ step("Shortcuts and All pages", async () => {
   check(!(await star(pageStar).evaluate((e) => e.classList.contains("is-starred"))), "star starts empty");
   await shot("17-star-off");
   await star(pageStar).click();
-  await sleep(1500);
+  await quiet(1500);
   check(/^starred: true$/m.test(await read("Pages/Taxes.md")), "tapping the star writes starred: true into the page");
   check(await star(pageStar).evaluate((e) => e.classList.contains("is-starred") && getComputedStyle(e.querySelector("svg")).fill !== "none"), "star turns filled (yellow)");
   await shot("18-star-on");
@@ -554,7 +556,7 @@ step("Shortcuts and All pages", async () => {
     await app.fileManager.processFrontMatter(f, (fm) => { fm.starred = true; });
   });
   await page.evaluate(async () => { await app.commands.executeCommandById("pks-hierarchy:open-tree"); app.workspace.leftSplit.expand && app.workspace.leftSplit.expand(); });
-  await sleep(1500);
+  await quiet(1500);
   const top = await page.evaluate(() => {
     const tree = document.querySelector(".pks-tree");
     const order = [...tree.children].map((c) => c.className.split(" ")[0]);
@@ -566,11 +568,11 @@ step("Shortcuts and All pages", async () => {
   await shot("19-tree-shortcuts");
   // rename keeps the star (it lives in the page's frontmatter)
   await page.evaluate(async () => { await app.fileManager.renameFile(app.vault.getAbstractFileByPath("Pages/Taxes.md"), "Pages/Tax returns.md"); });
-  await sleep(1500);
+  await quiet(1500);
   check((await page.locator(".pks-tree .pks-shortcut .pks-name").allInnerTexts()).includes("Tax returns"), "a renamed page stays in Shortcuts under its new name");
   // un-star straight from the Shortcuts row
   await page.locator('.pks-tree .pks-shortcut[data-path="Pages/Finance.md"] .pks-row-star').click();
-  await sleep(1500);
+  await quiet(1500);
   check(!/starred/.test(await read("Pages/Finance.md")), "tapping the yellow star on a Shortcut row un-stars it");
   check(!(await page.locator(".pks-tree .pks-shortcut .pks-name").allInnerTexts()).includes("Finance"), "…and it leaves Shortcuts");
 
@@ -578,9 +580,9 @@ step("Shortcuts and All pages", async () => {
   await page.evaluate(async () => {
     await app.vault.create("Pages/Loose thought.md", "---\ntype: note\ncreated: 2026-12-13\n---\n\nNo parent yet.\n");
   });
-  await sleep(1200);
+  await quiet(1200);
   await page.locator(".pks-tree .pks-all-pages-link").click();
-  await sleep(1500);
+  await quiet(1500);
   const allLeaf = await page.evaluate(() => { const l = app.workspace.getLeavesOfType("pks-all-pages")[0]; return l ? { main: l.getRoot() === app.workspace.rootSplit, active: app.workspace.activeLeaf === l } : null; });
   check(!!allLeaf && allLeaf.main && allLeaf.active, `All pages opens as a main-area tab (${JSON.stringify(allLeaf)})`);
   const allRows = () => page.locator(".pks-all .pks-all-row .pks-all-name").allInnerTexts();
@@ -591,42 +593,42 @@ step("Shortcuts and All pages", async () => {
   check(await page.locator('.pks-all-row[data-path="Pages/Loose thought.md"] .pks-all-unfiled').count() === 1, "a page with no parent is marked Unfiled");
   await shot("20-all-pages");
   await page.locator(".pks-all .pks-chip-unfiled").click();
-  await sleep(500);
+  await quiet(500);
   names = await allRows();
   check(names.length >= 1 && names.includes("Loose thought") && !names.includes("Home"), `Unfiled chip shows only parentless pages (${names.join(", ")})`);
   await page.locator(".pks-all .pks-chip-all").click();
   await page.locator(".pks-all .pks-all-filter").fill("merc");
-  await sleep(500);
+  await quiet(500);
   names = await allRows();
   check(names.length >= 2 && names.every((n) => /mercury/i.test(n)), `filter matches names and aliases (${names.join(", ")})`);
   await shot("21-all-pages-filter");
   await page.locator('.pks-all-row[data-path="Pages/Mercury (planet).md"] .pks-all-star').click();
-  await sleep(1500);
+  await quiet(1500);
   check(/^starred: true$/m.test(await read("Pages/Mercury (planet).md")), "starring from All pages works too");
   await page.locator('.pks-all-row[data-path="Pages/Mercury (planet).md"] .pks-all-main').click();
-  await sleep(1500);
+  await quiet(1500);
   check(await page.evaluate(() => app.workspace.getActiveFile()?.path) === "Pages/Mercury (planet).md", "tapping a row opens the page");
   await page.evaluate(() => app.commands.executeCommandById("app:go-back"));
-  await sleep(1500);
+  await quiet(1500);
   check(await page.evaluate(() => app.workspace.activeLeaf.view.getViewType() === "pks-all-pages" && document.querySelector(".pks-all-filter").value === "merc"), "Back returns to All pages with the filter kept");
 });
 
 step("Tasks block: edit a task in place", async () => {
   // ---- pks-tasks: tap a task's text to edit it in place (writes back to the source note) ----
   await page.evaluate(async () => { app.workspace.leftSplit.collapse(); await app.plugins.plugins["pks-hierarchy"].openToday(); });
-  await sleep(2000);
+  await quiet(2000);
   await page.evaluate(() => { const v = (app.workspace.activeLeaf.view as MarkdownView); if (v.getMode && v.getMode() !== "source") v.setState({ ...v.getState(), mode: "source", source: false }, { history: false }); window.__pksTheme2 = document.body.className.match(/theme-\w+/g) || []; document.body.classList.remove("theme-light"); document.body.classList.add("theme-dark"); });
-  await sleep(1500);
+  await quiet(1500);
   // own fixture note, so the step doesn't depend on which of the vault's real tasks are still open
   const [taskDay] = await freeDays(1);
   const srcPath = `Daily/${taskDay}.md`;
   await page.evaluate(async ([f, d]) => { await app.vault.create(f, `---\ntype: daily\ncreated: ${d}\n---\n\n## Journal\n- e2e errands\n\t- [ ] e2e plan meals\n\t- [ ] e2e mail forwarding\n`); }, [srcPath, taskDay]);
-  await sleep(1500);
+  await quiet(1500);
   const row = page.locator(".workspace-leaf.mod-active .pks-block .pks-task", { hasText: "e2e plan meals" }).first();
   await row.scrollIntoViewIfNeeded();
   check(await row.count() === 1, "today's Tasks block lists 'e2e plan meals'");
   await row.locator(".pks-task-text").click();
-  await sleep(600);
+  await quiet(600);
   check(await page.evaluate(() => document.activeElement && document.activeElement.matches(".pks-task.is-editing textarea.pks-task-input")), "tapping a task's text opens an in-place editor with focus");
   check(await row.locator("textarea").inputValue() === "e2e plan meals", "editor holds the task's raw text");
   check(await page.locator(".workspace-leaf.mod-active .cm-line", { hasText: "```pks-tasks" }).count() === 0, "tapping doesn't drop the editor into the code block source");
@@ -634,7 +636,7 @@ step("Tasks block: edit a task in place", async () => {
   await page.keyboard.type(" + see [[Sam Rivera]]");
   await shot("22-task-editing-dark");
   await page.keyboard.press("Enter");
-  await sleep(1200);
+  await quiet(1200);
   let srcTxt = await read(srcPath);
   check(srcTxt.includes("\n\t- [ ] e2e plan meals + see [[Sam Rivera]]\n"), "Return saves the new text to the original line, indent and checkbox kept");
   check(await page.locator(".pks-task.is-editing").count() === 0, "editor closes after saving");
@@ -643,22 +645,22 @@ step("Tasks block: edit a task in place", async () => {
   await shot("23-task-saved-dark");
   // Cancel leaves the file alone; the Save button works too
   await row2.locator(".pks-task-text").click();
-  await sleep(400);
+  await quiet(400);
   await row2.locator("textarea").fill("should not be saved");
   await row2.locator("button", { hasText: "Cancel" }).click();
-  await sleep(800);
+  await quiet(800);
   check(await read(srcPath) === srcTxt, "Cancel leaves the source note unchanged");
   const row3 = page.locator(".workspace-leaf.mod-active .pks-block .pks-task", { hasText: "e2e mail forwarding" }).first();
   await row3.locator(".pks-task-text").click();
-  await sleep(400);
+  await quiet(400);
   await row3.locator("textarea").fill("e2e mail forwarding to new address");
   await row3.locator("button", { hasText: "Save" }).click();
-  await sleep(1200);
+  await quiet(1200);
   srcTxt = await read(srcPath);
   check(srcTxt.includes("\n\t- [ ] e2e mail forwarding to new address"), "Save button writes the edit");
   // checkbox still just ticks
   await row3.locator("input.task-list-item-checkbox").click();
-  await sleep(1000);
+  await quiet(1000);
   check((await read(srcPath)).includes("\n\t- [x] e2e mail forwarding to new address"), "ticking the checkbox still marks the task done");
   await page.evaluate(() => { document.body.classList.remove("theme-dark"); document.body.classList.add(...window.__pksTheme2); });
 });
@@ -666,36 +668,36 @@ step("Tasks block: edit a task in place", async () => {
 step("Blocks and views stay current", async () => {
   // pks-children redraws when a child is added from somewhere else, while the hub is open
   await page.evaluate(() => app.workspace.openLinkText("Settlements", "", false));
-  await sleep(1500);
+  await quiet(1500);
   await page.evaluate(async () => { await app.vault.create("Pages/Acme refund.md", "---\ntype: settlement\nparent: \"[[Settlements]]\"\ncreated: 2026-12-13\n---\n"); });
-  await sleep(1500);
+  await quiet(1500);
   check(await page.locator(".workspace-leaf.mod-active .pks-block tr", { hasText: "Acme refund" }).count() === 1, "Children block on the open hub picks up a child created elsewhere");
   // pks-due redraws when another page gets a deadline, while today's note is open
   await page.evaluate(async () => { await app.plugins.plugins["pks-hierarchy"].openToday(); });
-  await sleep(1500);
+  await quiet(1500);
   await page.evaluate(async (d) => {
     const f = app.vault.getAbstractFileByPath("Pages/Acme refund.md");
     await app.fileManager.processFrontMatter((f as any), (fm) => { fm.claim_deadline = d; });
   }, today || new Date().toISOString().slice(0, 10));
-  await sleep(1500);
+  await quiet(1500);
   check(await page.locator(".workspace-leaf.mod-active .pks-block li", { hasText: "Acme refund" }).count() >= 1, "Due soon on today's note picks up a deadline set on another page");
   // a task with `due:` shows in Due soon (the same tasks a vault's reminders workflow pushes) and leaves when checked off
   await page.evaluate(async (d) => { const f = app.vault.getAbstractFileByPath("Pages/Acme refund.md"); await app.vault.process((f as any), (t) => t + `\n- [ ] Call Acme about the refund due: ${d} 14:30\n`); }, today || new Date().toISOString().slice(0, 10));
-  await sleep(1500);
+  await quiet(1500);
   const dueRow = page.locator(".workspace-leaf.mod-active .pks-block li", { hasText: "Call Acme about the refund at 14:30" });
   check(await dueRow.count() === 1 && /today/.test(await dueRow.first().innerText()), "Due soon lists an open task with due: (text without the date, time shown, 'today')");
   await shot("25-due-soon-task");
   await page.evaluate(async () => { const f = app.vault.getAbstractFileByPath("Pages/Acme refund.md"); await app.vault.process((f as any), (t) => t.replace("- [ ] Call Acme", "- [x] Call Acme")); });
-  await sleep(1500);
+  await quiet(1500);
   check(await page.locator(".workspace-leaf.mod-active .pks-block li", { hasText: "Call Acme about the refund" }).count() === 0, "a checked-off task leaves Due soon");
   // editing a note's body (no hierarchy change) doesn't rebuild the Tree
   await page.evaluate(() => { const l = document.querySelector(".pks-tree .pks-tree-list"); if (l) l.setAttribute("data-mark", "1"); });
   await page.evaluate(async () => { const f = app.vault.getAbstractFileByPath("Pages/Acme refund.md"); await app.vault.process((f as any), (t) => t + "\nNotes.\n"); });
-  await sleep(1500);
+  await quiet(1500);
   check(await page.locator(".pks-tree .pks-tree-list[data-mark='1']").count() === 1, "a body-only edit leaves the Tree alone (no redraw)");
   // ...but a parent change still redraws it
   await page.evaluate(async () => { const f = app.vault.getAbstractFileByPath("Pages/Acme refund.md"); await app.fileManager.processFrontMatter((f as any), (fm) => { fm.parent = "[[Finance]]"; }); });
-  await sleep(1500);
+  await quiet(1500);
   check(await page.locator(".pks-tree .pks-tree-list[data-mark='1']").count() === 0, "a parent change redraws the Tree");
 });
 
@@ -707,7 +709,7 @@ step("Updates sooner through BRAT", async () => {
     app.plugins.plugins["obsidian42-brat"] = { betaPlugins: { checkForPluginUpdatesAndInstallUpdates: (...a: any[]) => { calls.push(a); return Promise.resolve(); } } };
     const t = Date.now();
     p.lastUpdateCheck = 0;
-    const first = p.checkUpdates(t), again = p.checkUpdates(t + 60000), later = p.checkUpdates(t + 3600001);
+    const first = p.checkUpdates(t), again = p.checkUpdates(t + 60000), later = p.checkUpdates(t + 300001);
     p.lastUpdateCheck = 0;
     p.onVisibility(); // the app coming back (visible)
     const onReturn = calls.length;
@@ -716,7 +718,7 @@ step("Updates sooner through BRAT", async () => {
     return { first, again, later, onReturn, args: calls[0], without };
   }, plugin);
   check(r.first && r.args && r.args.length === 1 && r.args[0] === false, `asks BRAT to install updates quietly (${JSON.stringify(r.args)})`);
-  check(!r.again && r.later, "at most once an hour");
+  check(!r.again && r.later, "at most every 5 minutes");
   check(r.onReturn === 3, "coming back to the app asks again");
   check(r.without === false, "does nothing without BRAT");
 });

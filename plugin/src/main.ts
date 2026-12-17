@@ -37,7 +37,7 @@ const CLEAN_EVERY_MS = 60 * 60 * 1000;
 const SHOW_DELAY_MS = 3000;
 /** BRAT checks for plugin updates only once, 60 s after Obsidian starts (fixed in BRAT); we ask it sooner and on return to the app */
 const UPDATE_CHECK_DELAY_MS = 10 * 1000;
-const UPDATE_CHECK_EVERY_MS = 60 * 60 * 1000;
+const UPDATE_CHECK_EVERY_MS = 5 * 60 * 1000;
 /* What counts as a note: any markdown file except these top-level folders and root files.
  * Pages = notes minus the daily-notes folder (read from .obsidian/daily-notes.json). */
 const SKIP_FOLDERS = ["Templates", "_attachments", ".trash"];
@@ -2175,8 +2175,9 @@ class PksHierarchy extends Plugin {
 
   /* ---- §7.13 updates sooner (BRAT) ----
    * Ask BRAT, when it's installed, to install new releases now: 10 s after startup and whenever the
-   * app comes back, at most once an hour. Uses BRAT's own update call (not a public API), so if a
-   * BRAT version renames it this does nothing and BRAT's own startup check still runs.
+   * app comes back, at most every 5 minutes (one GitHub API call each, well under its limit). Uses
+   * BRAT's own update call (not a public API), so if a BRAT version renames it this does nothing and
+   * BRAT's own startup check still runs.
    * Returns whether it asked. */
   checkUpdates(now = Date.now()): boolean {
     const brat = (this.app as any).plugins?.plugins?.["obsidian42-brat"];
