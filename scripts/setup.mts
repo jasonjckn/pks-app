@@ -4,6 +4,8 @@
  * release downloads. */
 import { execFileSync, spawnSync } from "node:child_process";
 import path from "node:path";
+import fs from "node:fs";
+import os from "node:os";
 
 const root = path.resolve(import.meta.dirname, "..");
 const sh = (cmd: string, args: string[]) => spawnSync(cmd, args, { cwd: root, stdio: "inherit" }).status === 0;
@@ -23,4 +25,14 @@ console.log("== node packages");
 if (!sh("npm", ["ci", "--no-audit", "--no-fund", "--silent"])) process.exit(1);
 execFileSync(process.execPath, [path.join(root, "scripts/tools.mts")], { stdio: "inherit" });
 execFileSync("git", ["-C", root, "config", "core.hooksPath", ".githooks"]);
+// Node 26+ (Temporal): a cloud session ships an older one, so put tools.mts's pinned Node first on
+// PATH (~/.local/bin precedes the system Node there). Only in a Claude Code cloud session: never
+// touch PATH on someone's own machine.
+const pinned = path.join(root, ".tools/node/bin");
+if (!("Temporal" in globalThis) && process.env.CLAUDE_CODE_REMOTE === "true" && fs.existsSync(pinned)) {
+  const bin = path.join(os.homedir(), ".local/bin");
+  fs.mkdirSync(bin, { recursive: true });
+  for (const t of ["node", "npm", "npx"]) { fs.rmSync(path.join(bin, t), { force: true }); fs.symlinkSync(path.join(pinned, t), path.join(bin, t)); }
+  console.log(`== node: ~/.local/bin/node -> .tools/node (${fs.readFileSync(path.join(root, ".tools/node/.version"), "utf8").trim()})`);
+}
 console.log("== pre-commit privacy hook on\n== done. Run: npm test && npm run e2e");

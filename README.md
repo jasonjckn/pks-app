@@ -21,7 +21,7 @@ editing one line, never moving a file.
 | **Breadcrumbs and children.** Every page shows where it sits and what hangs under it, plus a ☆ to star it. `pks-children` blocks list children as a table with chosen fields. | <img src="docs/screenshots/page.png" width="260" alt="A project page"> |
 | **Daily stream.** Roam's daily notes page: today on top, older days below, loaded as you scroll, each editable in place. `pks-tasks` gathers open tasks from every note, `pks-due` shows deadlines and `due:` dates. | <img src="docs/screenshots/stream.png" width="260" alt="Daily stream"> |
 | **Name collisions, handled.** Creating a page whose name already exists asks: same thing, or something different? Different gives both pages Wikipedia-style qualifiers and rewrites links: `[[Mercury (bank)\|Mercury]]`. | <img src="docs/screenshots/name-clash.png" width="260" alt="Name-collision prompt"> |
-| **All pages.** Newest edit first, filter by name or alias, and an Unfiled chip for pages that still need a parent. | <img src="docs/screenshots/all-pages.png" width="260" alt="All pages"> |
+| **All pages.** Newest edit first, fuzzy filter by name or alias with the matched letters highlighted, and an Unfiled chip for pages that still need a parent. | <img src="docs/screenshots/all-pages.png" width="260" alt="All pages"> |
 | **Synthesis.** An agent (Claude) can keep a summary of what the notes linking to a page say in `.synthesis/<page>.md`; the plugin shows it read-only above linked references, marks it when notes linking to the page have come, gone or changed their linking bullets since, and moves it when the page is renamed. | |
 
 All screenshots are of a made-up demo vault, taken in real Obsidian at iPhone size by
@@ -43,7 +43,8 @@ flowchart LR
 - **One TypeScript file in numbered sections**, bundled by esbuild into readable CommonJS (no
   minifying, so an error on a phone points at real code). Mobile-safe: the plugin's type check has
   no Node types, so a desktop-only API is a compile error.
-- **Tests run what the phone runs.** Unit tests load the built `main.js`; 125 end-to-end checks drive
+- **Tests run what the phone runs.** Unit tests load the built `main.js`, plus property-based tests
+  (fast-check) that try hundreds of generated inputs on every parser and date rule; end-to-end checks drive
   the real Obsidian desktop app in mobile mode over the Chrome DevTools Protocol, on a throwaway
   vault of made-up pages.
 - **Releases are automatic.** CI runs checks and e2e in parallel, with npm and pinned tools cached;
@@ -56,7 +57,7 @@ flowchart LR
 
 You need [Obsidian](https://obsidian.md) (desktop or phone). Pick one:
 
-**A. A new vault with the whole PKS layout** (needs a computer with git and Node 22+):
+**A. A new vault with the whole PKS layout** (needs a computer with git and Node 26+):
 
 ```sh
 git clone https://github.com/jasonjckn/pks-app && cd pks-app
@@ -87,15 +88,18 @@ once, a minute after start, which a quick visit on a phone never reaches. Nothin
 
 ```sh
 .claude/setup.sh      # npm packages, pinned tools in .tools/, xvfb, the pre-commit hook
-npm test              # type check, build dist/, unit tests
+npm test              # type check, build dist/, unit and property tests
+npm run coverage      # the same, with a line/branch coverage table
 npm run e2e           # the plugin in the real Obsidian desktop app, under xvfb
 node scripts/screenshots.mts   # the README's screenshots, from a made-up demo vault
 ```
 
 - `plugin/src/main.ts` is the plugin: strict TypeScript, bundled by esbuild (`scripts/build.mts`)
   into `dist/main.js`, unminified so errors on a phone point at readable code.
-- Tests are TypeScript run directly by Node 22 (type stripping: erasable syntax only).
-- Tool versions (Obsidian, Roam Backlinks, BRAT, gitleaks) are pinned in `scripts/versions.json`;
+- Tests are TypeScript run directly by Node 26 (type stripping: erasable syntax only). Node 26 is
+  needed for Temporal (reminders); in a cloud session `.claude/setup.sh` puts a pinned one on PATH.
+- Dependencies are pinned exactly. Only `yaml` runs outside tests (check-vault); the plugin bundles none.
+- Tool versions (Obsidian, Roam Backlinks, BRAT, gitleaks, Node) are pinned in `scripts/versions.json`;
   `scripts/tools.mts` downloads them into `.tools/`.
 
 ## Vault tools
@@ -122,7 +126,7 @@ Everything a vault runs is code here, so a vault repo holds only notes and setti
   `transcribe <audio> [--timestamps]` (English speech, NVIDIA Parakeet TDT 0.6B v2 through
   sherpa-onnx's Node addon, about 18x real time on 4 CPU cores). Needs ffmpeg, ImageMagick and
   poppler. `npm run media-selftest` runs them on real files (downloads the 480 MB model; not in CI).
-- **`scripts/check-vault.mts <vault>`**: the vault's own rules (every page has a parent, only
+- **`scripts/check-vault.mts <vault>`**: the vault's own rules (frontmatter is YAML Obsidian reads, every page has a parent, only
   Home is a root, no two pages share a name or alias, links name pages exactly (a link to a page that doesn't
   exist yet is allowed: Obsidian creates it when tapped), attachments exist, Routing table matches
   CLAUDE.md when the vault has one, source pages named `<Author> – <Title> (<date>)`, and, in a vault

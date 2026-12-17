@@ -17,7 +17,7 @@
  *   §8 Exports
  * New code goes in the matching section; a new feature that fits none gets its own § here.
  */
-import { App, Platform, Plugin, ItemView, Menu, Modal, FuzzySuggestModal, Notice, MarkdownView, MarkdownRenderer, MarkdownRenderChild, Component, TFile, setIcon, getLinkpath, moment as obsidianMoment } from "obsidian";
+import { App, Platform, Plugin, ItemView, Menu, Modal, FuzzySuggestModal, Notice, MarkdownView, MarkdownRenderer, MarkdownRenderChild, Component, TFile, setIcon, getLinkpath, prepareFuzzySearch, renderMatches, moment as obsidianMoment } from "obsidian";
 import type { WorkspaceLeaf, TAbstractFile, MarkdownPostProcessorContext } from "obsidian";
 /* obsidian.d.ts types `moment` as the module namespace, which TypeScript won't let you call; it is the moment() function. */
 const moment = obsidianMoment as unknown as typeof import("moment");
@@ -204,7 +204,7 @@ const sleep = (ms: number) => new Promise<void>((done) => window.setTimeout(done
 
 /* "---\nfm\n---\nbody" -> {fm: "---\nfm\n---\n", body, offset: lines before body} */
 function splitFrontmatter(text: string | null | undefined): { fm: string, body: string, offset: number } {
-  const m = (text || "").match(/^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/);
+  const m = (text || "").match(/^---\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(\r?\n|$)/); // empty frontmatter too
   if (!m) return { fm: "", body: text || "", offset: 0 };
   return { fm: m[0], body: (text || "").slice(m[0].length), offset: m[0].split("\n").length - 1 };
 }
@@ -336,14 +336,44 @@ function shortcutList<T extends { name: string, starred?: boolean }>(pages: T[])
   return pages.filter((p) => p.starred).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
 }
 
-/* All pages: every word of the query must appear in the name or an alias (any case);
-   newest edit first. pages: [{name, aliases, mtime, unfiled}] */
-function filterPages<T extends { name: string, aliases?: string[], mtime?: number, unfiled?: boolean }>(pages: T[], query: string, unfiledOnly?: boolean): T[] {
+/** one search over one string, Obsidian's SearchResult shape: higher score is better; matches are
+ * [start, end) ranges to highlight */
+export type TextMatch = { score: number, matches: [number, number][] };
+/** query -> search of one string (Obsidian's prepareFuzzySearch has this shape) */
+export type Matcher = (query: string) => (text: string) => TextMatch | null;
+/** where a filtered page matched: its name, or the alias shown beside it */
+export type PageHit = { text: string, alias: boolean, matches: [number, number][] };
+
+/** every word of the query appears in the text (any case); used outside Obsidian (tests) */
+const wordMatcher: Matcher = (query) => {
   const words = norm(query).split(/\s+/).filter(Boolean);
-  return pages
-    .filter((p) => !unfiledOnly || p.unfiled)
-    .filter((p) => { const hay = [p.name, ...(p.aliases || [])].map(norm).join("\n"); return words.every((w) => hay.includes(w)); })
-    .sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name));
+  return (text) => {
+    const t = text.toLowerCase(), matches: [number, number][] = [];
+    for (const w of words) { const i = t.indexOf(w); if (i < 0) return null; matches.push([i, i + w.length]); }
+    return { score: 0, matches: matches.sort((a, b) => a[0] - b[0]) };
+  };
+};
+
+/* All pages: pages whose name or an alias matches the query (`match`: Obsidian's fuzzy search in the
+   app), best match first, then newest edit; no query = every page, newest edit first. Each page
+   comes with `hit`, what matched (the name wins a tie with an alias), for highlighting.
+   pages: [{name, aliases, mtime, unfiled}] */
+function filterPages<T extends { name: string, aliases?: string[], mtime?: number, unfiled?: boolean }>(pages: T[], query: string, unfiledOnly?: boolean, match: Matcher = wordMatcher): (T & { hit: PageHit | null })[] {
+  const q = query.trim();
+  const search = q ? match(q) : null;
+  const out: (T & { hit: PageHit | null, score: number })[] = [];
+  for (const p of pages) {
+    if (unfiledOnly && !p.unfiled) continue;
+    if (!search) { out.push(Object.assign({}, p, { hit: null, score: 0 })); continue; }
+    let best: (PageHit & { score: number }) | null = null;
+    for (const [text, alias] of [[p.name, false], ...(p.aliases || []).map((a) => [a, true])] as [string, boolean][]) {
+      const r = search(text);
+      if (r && (!best || r.score > best.score)) best = { text, alias, matches: r.matches, score: r.score };
+    }
+    if (best) out.push(Object.assign({}, p, { hit: { text: best.text, alias: best.alias, matches: best.matches }, score: best.score }));
+  }
+  out.sort((a, b) => b.score - a.score || (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name));
+  return out.map(({ score: _, ...rest }) => rest as unknown as T & { hit: PageHit | null });
 }
 
 /* "just now", "5m ago", "3h ago", "yesterday", "4d ago", then a date */
@@ -1093,7 +1123,7 @@ class StreamView extends ItemView {
 /* ==================== §6 All pages view (Roam's All Pages) ==================== */
 /* Flat list of every page, newest edit first, with a filter box and an "Unfiled" chip so pages
    without a parent (which the Tree only shows under Unfiled) are easy to find and file. */
-type ListedPage = PageInfo & { unfiled: boolean };
+type ListedPage = PageInfo & { unfiled: boolean, hit: PageHit | null };
 class AllPagesView extends ItemView {
   plugin: PksHierarchy;
   query: string;
@@ -1161,7 +1191,7 @@ class AllPagesView extends ItemView {
     chip(`All ${pages.length}`, !this.unfiledOnly, () => { this.unfiledOnly = false; this.renderList(); }, "pks-chip-all");
     if (unfiledCount) chip(`Unfiled ${unfiledCount}`, this.unfiledOnly, () => { this.unfiledOnly = true; this.renderList(); }, "pks-chip-unfiled");
 
-    const shown = filterPages(pages, this.query, this.unfiledOnly);
+    const shown = filterPages(pages, this.query, this.unfiledOnly, prepareFuzzySearch);
     this.shown = shown;
     this.countEl.setText(shown.length === pages.length ? `${pages.length}` : `${shown.length} of ${pages.length}`);
     this.listEl.empty();
@@ -1171,8 +1201,13 @@ class AllPagesView extends ItemView {
       const row = this.listEl.createDiv({ cls: "pks-all-row" + (active && active.path === pg.path ? " is-active" : "") });
       row.dataset.path = pg.path;
       const main = row.createDiv({ cls: "pks-all-main" });
-      main.createDiv({ cls: "pks-all-name", text: pg.name });
+      const nameEl = main.createDiv({ cls: "pks-all-name" });
+      renderMatches(nameEl, pg.name, pg.hit && !pg.hit.alias ? pg.hit.matches : null);
       const meta = main.createDiv({ cls: "pks-all-meta" });
+      if (pg.hit && pg.hit.alias) { // matched by an alias: show it, highlighted
+        renderMatches(meta.createSpan({ cls: "pks-all-alias" }), pg.hit.text, pg.hit.matches);
+        meta.createSpan({ cls: "pks-sep", text: "·" });
+      }
       if (pg.unfiled) meta.createSpan({ cls: "pks-all-unfiled", text: "Unfiled" });
       else {
         const chain = ancestorChain(pg.path, g.byPath).map((a) => g.byPath.get(a)!.name); // ancestorChain only returns paths in byPath
