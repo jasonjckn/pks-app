@@ -5,6 +5,8 @@
  * When the vault has a `.synthesis/` folder, also that every page `--synthesis-min` notes (default 2)
  * link to has a synthesis there, and that each is current (same notes, same linking bullets).
  *   node scripts/check-vault.mts <vault> [--plugin main.js] [--synthesis-min N] [--synthesis-ignore "Filed by Claude"]
+ * Frontmatter is read with a real YAML parser (the `yaml` package), so a page whose frontmatter
+ * Obsidian can't read (bad YAML, a duplicate key, an unquoted [[link]]) fails instead of passing.
  * Node's built-in test runner; exit 1 on any failure. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -12,12 +14,13 @@ import path from "node:path";
 import fs from "node:fs";
 import { noteFiles } from "../reminders/reminders.mts";
 import { readNotes, loadCore } from "./plugin-core.mts";
+import { parseDocument } from "yaml";
 
 /** The part of the plugin's `_core` these tests use (the full types are in pks-app's plugin/src/main.ts). */
 type PageInfo = { path: string, name: string, type: string, parents: string[], aliases: string[] };
 type Core = {
   parseLinkValues(v: unknown): string[];
-  aliasList(a: string[]): string[];
+  aliasList(a: unknown): string[];
   buildGraph(pages: PageInfo[]): { roots: string[], byPath: Map<string, PageInfo>, children: Map<string, string[]> };
   findCollisions(pages: PageInfo[]): { key: string, names: string[] }[];
   taskDue(text: string): { date: string, time: string, text: string } | null;
@@ -36,19 +39,30 @@ const core = loadCore(vault, opt("--plugin")) as unknown as Core; // typed loose
 const pages = noteFiles(vault).filter((p) => !p.startsWith("Daily/"));
 const byName = new Map(pages.map(p => [path.basename(p, ".md"), p]));
 
+/** A page's frontmatter as YAML: its data ({} without one) and what's wrong with it. A `[[link]]`
+ * left unquoted is YAML for a list in a list, which Obsidian doesn't read as a link either. */
+function frontmatter(p: string): { data: Record<string, unknown>, problems: string[] } {
+  const txt = fs.readFileSync(path.join(vault, p), "utf8");
+  const fm = /^---\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/.exec(txt);
+  if (!fm || !fm[1]) return { data: {}, problems: [] };
+  const doc = parseDocument(fm[1], { prettyErrors: false });
+  const problems = doc.errors.map((e) => `${p}: frontmatter: ${e.message.split("\n")[0]}`);
+  const data = doc.toJS() ?? {};
+  if (typeof data !== "object" || Array.isArray(data)) return { data: {}, problems: [...problems, `${p}: frontmatter is not a list of key: value lines`] };
+  for (const [k, v] of Object.entries(data)) {
+    if ((Array.isArray(v) ? v : [v]).some((x) => Array.isArray(x))) problems.push(`${p}: frontmatter ${k}: an unquoted [[link]]; write it as "[[…]]"`);
+  }
+  return { data, problems };
+}
+const fms = new Map(pages.map((p) => [p, frontmatter(p)]));
+
 /** Frontmatter of every page, parents resolved to paths; throws on a parent that names no page. */
 function readPages() {
   return pages.map(p => {
-    const txt = fs.readFileSync(path.join(vault, p), "utf8");
-    const fm = (txt.match(/^---\n([\s\S]*?)\n---/) || [, ""])[1];
-    const par = (fm.match(/^parent:\s*(.*)$/m) || [, ""])[1].replace(/^"|"$/g, "");
-    const type = (fm.match(/^type:\s*(.*)$/m) || [, ""])[1];
-    const parents = core.parseLinkValues(par).map((n: string) => { const q = byName.get(n); if (!q) throw new Error(`${p}: unresolved parent ${n}`); return q; });
-    let aliases: string[] = [];
-    const inline = fm.match(/^aliases?:[ \t]*(\S.*)$/m), block = fm.match(/^aliases?:[ \t]*\n((?:[ \t]+-.*\n?)+)/m);
-    if (inline) aliases = inline[1].replace(/^\[|\]$/g, "").split(",");
-    else if (block) aliases = block[1].split("\n").map(l => l.replace(/^\s*-\s*/, ""));
-    aliases = core.aliasList(aliases.map(a => a.trim().replace(/^["']|["']$/g, "")));
+    const fm = fms.get(p)!.data; // fms has every page
+    const type = typeof fm.type === "string" ? fm.type : "";
+    const parents = core.parseLinkValues(fm.parent).map((n: string) => { const q = byName.get(n); if (!q) throw new Error(`${p}: unresolved parent ${n}`); return q; });
+    const aliases = core.aliasList(fm.aliases ?? fm.alias);
     return (({ path: p, name: path.basename(p, ".md"), type, parents, aliases }) as PageInfo);
   });
 }
@@ -102,6 +116,10 @@ test("routing parser: rows, Every request line, qualified headings", () => {
   assert.ok(namesSection("Attachments", "Attachments (photos)") && !namesSection("Attach", "Attachments (photos)"));
 });
 
+test("vault: every page's frontmatter is YAML that Obsidian reads", () => {
+  assert.deepStrictEqual([...fms.values()].flatMap((f) => f.problems), []);
+});
+
 test("vault: every parent: link names an existing page", () => {
   assert.doesNotThrow(readPages);
 });
@@ -151,10 +169,9 @@ const SOURCE_NAME = /^(.+?) – ([^–()]+) \((\d{4}-\d{2}-\d{2})\)$/;
 test("vault: source pages are named <Author> – <Title> (<date>) from their author: and date:", () => {
   const bad: string[] = [];
   for (const p of pages) {
-    const txt = fs.readFileSync(path.join(vault, p), "utf8");
-    const fm = (txt.match(/^---\n([\s\S]*?)\n---/) || [, ""])[1];
-    if ((fm.match(/^type:\s*(.*)$/m) || [, ""])[1].trim() !== "source") continue;
-    const field = (k: string) => (fm.match(new RegExp(`^${k}:\\s*(.*)$`, "m")) || [, ""])[1].trim().replace(/^["']|["']$/g, "");
+    const fm = fms.get(p)!.data; // fms has every page
+    if (fm.type !== "source") continue;
+    const field = (k: string) => (fm[k] == null ? "" : fm[k] instanceof Date ? (fm[k] as Date).toISOString() : String(fm[k])).trim();
     const author = field("author").replace(/^\[\[([^\]|#]+).*\]\]$/, "$1").trim(), date = field("date");
     const name = path.basename(p, ".md"), m = SOURCE_NAME.exec(name);
     if (!m) bad.push(`${p}: name must be "<Author> – <Title> (<YYYY-MM-DD>)"`);

@@ -611,6 +611,11 @@ step("Shortcuts and All pages", 3, async () => {
   names = await allRows();
   check(names.length >= 1 && names.includes("Loose thought") && !names.includes("Home"), `Unfiled chip shows only parentless pages (${names.join(", ")})`);
   await page.locator(".pks-all .pks-chip-all").click();
+  await page.locator(".pks-all .pks-all-filter").fill("mrcy plnt"); // fuzzy: letters in order, any gaps
+  await quiet(500);
+  names = await allRows();
+  const marks = await page.locator(".pks-all .pks-all-row .pks-all-name .suggestion-highlight").count();
+  check(names[0] === "Mercury (planet)" && marks > 0, `fuzzy filter puts the best match first and highlights the letters (${names.join(", ")}; ${marks} marks)`);
   await page.locator(".pks-all .pks-all-filter").fill("merc");
   await quiet(500);
   names = await allRows();

@@ -1,6 +1,6 @@
 /* PKS reminders: push a phone alert (ntfy) for every open task with a due date, and mirror those
  * tasks onto a Google Calendar. A vault runs it through the GitHub Action beside it (action.yml),
- * on a schedule of its own; no Obsidian or Claude session involved. TypeScript that Node (22.18+)
+ * on a schedule of its own; no Obsidian or Claude session involved. TypeScript that Node (26+)
  * runs directly; no dependencies.
  *
  *   node reminders/reminders.mts [--vault DIR] [--state FILE] [--vault-name NAME] [--time-zone TZ]
@@ -90,24 +90,19 @@ export function collectReminders(vault: string): Reminder[] {
   return noteFiles(vault).flatMap((p) => remindersIn(fs.readFileSync(path.join(vault, p), "utf8"), p));
 }
 
-/* ---- time (the vault's time zone, no libraries) ---- */
+/* ---- time (the vault's time zone; Temporal, built into Node 26+) ---- */
 /** Wall-clock parts of an instant in the vault's time zone. */
 export function zoned(ms: number): { date: string, time: string } {
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: config.timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms));
-  const p: Record<string, string> = {};
-  for (const x of parts) p[x.type] = x.value;
-  return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` };
+  const z = Temporal.Instant.fromEpochMilliseconds(ms).toZonedDateTimeISO(config.timeZone);
+  return { date: z.toPlainDate().toString(), time: z.toPlainTime().toString({ smallestUnit: "minute" }) };
 }
-/** The instant a wall-clock time in the vault's time zone happens. */
+/** The instant a wall-clock time in the vault's time zone happens. A time skipped by a DST change
+ * counts as the same time after the jump (02:30 on spring-forward day = 03:30); a repeated one as
+ * the first. */
 export function zonedToUtc(date: string, time: string): number {
-  const [y, mo, d] = date.split("-").map(Number), [h, mi] = time.split(":").map(Number);
-  const wall = Date.UTC(y, mo - 1, d, h, mi);
-  const offset = (ms: number) => { const z = zoned(ms); const [zy, zm, zd] = z.date.split("-").map(Number), [zh, zmi] = z.time.split(":").map(Number); return Date.UTC(zy, zm - 1, zd, zh, zmi) - ms; };
-  let t = wall - offset(wall);
-  t = wall - offset(t); // second pass settles DST changeover days
-  return t;
+  return Temporal.PlainDateTime.from(`${date}T${time}`).toZonedDateTime(config.timeZone).epochMilliseconds;
 }
-export function addDays(date: string, days: number): string { const [y, m, d] = date.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10); }
+export function addDays(date: string, days: number): string { return Temporal.PlainDate.from(date).add({ days }).toString(); }
 
 /* ---- what to alert ---- */
 export type State = { alerted: Record<string, string>, testAlert?: string, calendar?: Record<string, string> };

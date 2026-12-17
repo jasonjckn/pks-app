@@ -22,6 +22,14 @@ type Core = typeof Plugin._core;
 
 const root = path.resolve(import.meta.dirname, "..");
 const require = createRequire(import.meta.url);
+// Node 26+ (Temporal, for reminders). On an older Node (a cloud session before setup re-ran), fetch
+// the pinned one (scripts/tools.mts) and rerun these tests with it.
+if (!("Temporal" in globalThis)) {
+  const pinned = path.join(root, ".tools/node/bin/node");
+  if (!fs.existsSync(pinned)) spawnSync(process.execPath, [path.join(root, "scripts/tools.mts")], { stdio: "inherit" });
+  if (!fs.existsSync(pinned)) { console.error(`unit tests need Node 26+ (this is ${process.version})`); process.exit(1); }
+  process.exit(spawnSync(pinned, [...process.execArgv, ...process.argv.slice(1)], { stdio: "inherit" }).status ?? 1);
+}
 for (const step of ["scripts/typecheck.mts", "scripts/build.mts"]) { // a type error or a failed build stops here, before any test runs
   const r = spawnSync(process.execPath, [path.join(root, step)], { stdio: "inherit" });
   if (r.status !== 0) process.exit(1);
@@ -340,6 +348,34 @@ test("check-vault: source page names follow <Author> – <Title> (<date>)", () =
   assert.match(r.stdout + r.stderr, /name says Globex \/ 2026-01-02, frontmatter says author Globex \/ date 2026-01-03/);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+test("check-vault: frontmatter must be YAML that Obsidian reads", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
+  fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
+  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  const page = (fm: string) => fs.writeFileSync(path.join(tmp, "Pages/Initech.md"), `---\n${fm}\n---\n- memo\n`);
+  page('type: company\nparent:\n  - "[[Companies]]"\naliases: [Initech Corp]');
+  assert.equal(run().status, 0, "a block list and a flow list both read");
+  page('type: company\nparent: "[[Companies]]"\ntype: note');
+  assert.match(run().stdout, /Initech\.md: frontmatter: Map keys must be unique/, "a key twice");
+  page("type: company\nparent: [[Companies]]");
+  assert.match(run().stdout, /Initech\.md: frontmatter parent: an unquoted \[\[link\]\]/, "an unquoted link");
+  page('type: company\nparent: "[[Companies]]\naliases: x');
+  assert.match(run().stdout, /Initech\.md: frontmatter: /, "an unclosed quote");
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+test("filterPages: best match first, then newest; an alias match says which alias", () => {
+  const P = [
+    { name: "Mercury (bank)", aliases: ["Mercury"], mtime: 1 },
+    { name: "Mars", aliases: [], mtime: 3 },
+    { name: "Acme", aliases: ["Road Runner Mercantile"], mtime: 2 },
+  ];
+  // a stand-in for Obsidian's fuzzy search: score = -(index of the first letter)
+  const fuzzy = (q: string) => (t: string) => { const i = t.toLowerCase().indexOf(q); return i < 0 ? null : { score: -i, matches: [[i, i + q.length]] as [number, number][] }; };
+  const out = core.filterPages(P, "mer", false, fuzzy);
+  assert.deepStrictEqual(out.map((p: any) => [p.name, p.hit.text, p.hit.alias]), [["Mercury (bank)", "Mercury (bank)", false], ["Acme", "Road Runner Mercantile", true]]);
+  assert.deepStrictEqual(out[1].hit.matches, [[12, 15]]);
+  assert.deepStrictEqual(core.filterPages(P, "  ", false, fuzzy).map((p: any) => p.name), ["Mars", "Acme", "Mercury (bank)"], "a blank query lists all, newest first");
+});
 const SYN = { min: 2, ignoreHeadings: ["Filed by Claude"] };
 test("synthesis: bodyLinks skips frontmatter, embeds and code, and knows each link's heading", () => {
   const t = '---\nparent: "[[Home]]"\n---\n- [[Sam Rivera]] and [[Globex|G]] and [[Globex#^b1|again]]\n![[Globex]]\n```\n[[Code]]\n```\n## Filed by Claude\n- [[Initech]]\n';
@@ -468,3 +504,6 @@ test("CI skips e2e only when nothing e2e loads changed", () => {
   for (const f of ["plugin/src/main.ts", "manifest.json", "test/e2e.mts", "test/obsidian.mts", "scripts/plugin-core.mts", "reminders/reminders.mts", "template/Templates/Daily.md", "test/e2e-vault/Pages/Globex.md", "package-lock.json", "scripts/versions.json", ".github/workflows/ci.yml", "scripts/something-new.mts"])
     assert.equal(needsE2e(["README.md", f]), true, f);
 });
+
+// property-based tests (fast-check), after the build above
+await import("./properties.mts");
