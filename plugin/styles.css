@@ -133,3 +133,14 @@
 .pks-task-input { width: 100%; min-height: 44px; resize: none; overflow: hidden; font-size: 16px; /* 16px: iOS won't zoom on focus */ line-height: 1.4; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--interactive-accent); background: var(--background-primary); color: var(--text-normal); box-sizing: border-box; }
 .pks-task-buttons { display: flex; gap: 8px; margin-top: 6px; }
 .pks-task-buttons button { min-height: 36px; padding: 0 16px; font-size: var(--font-ui-small); }
+
+/* ---- Synthesis panel (§7.14): read-only, above linked references ---- */
+.pks-synthesis { margin: 32px 0 16px; padding: 8px 12px 4px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--background-secondary); user-select: text; -webkit-user-select: text; }
+.pks-synthesis-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; cursor: pointer; font-size: var(--font-ui-small); color: var(--text-muted); padding-bottom: 4px; }
+.pks-synthesis-title { font-weight: var(--font-semibold, 600); color: var(--text-normal); }
+.pks-synthesis-title::before { content: "▾ "; color: var(--text-faint); }
+.pks-synthesis.is-folded .pks-synthesis-title::before { content: "▸ "; }
+.pks-synthesis.is-folded .pks-synthesis-body { display: none; }
+.pks-synthesis-body { font-size: var(--font-text-size); }
+.pks-synthesis-body > :first-child { margin-top: 4px; }
+.pks-synthesis-body h1, .pks-synthesis-body h2, .pks-synthesis-body h3 { font-size: 1em; margin: 12px 0 2px; color: var(--text-muted); }

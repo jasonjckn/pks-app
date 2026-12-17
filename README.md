@@ -22,6 +22,7 @@ editing one line, never moving a file.
 | **Daily stream.** Roam's daily notes page: today on top, older days below, loaded as you scroll, each editable in place. `pks-tasks` gathers open tasks from every note, `pks-due` shows deadlines and `due:` dates. | <img src="docs/screenshots/stream.png" width="260" alt="Daily stream"> |
 | **Name collisions, handled.** Creating a page whose name already exists asks: same thing, or something different? Different gives both pages Wikipedia-style qualifiers and rewrites links: `[[Mercury (bank)\|Mercury]]`. | <img src="docs/screenshots/name-clash.png" width="260" alt="Name-collision prompt"> |
 | **All pages.** Newest edit first, filter by name or alias, and an Unfiled chip for pages that still need a parent. | <img src="docs/screenshots/all-pages.png" width="260" alt="All pages"> |
+| **Synthesis.** An agent (Claude) can keep a summary of what the notes linking to a page say in `.synthesis/<page>.md`; the plugin shows it read-only above linked references, marks it when notes linking to the page have changed since, and moves it when the page is renamed. | |
 
 All screenshots are of a made-up demo vault, taken in real Obsidian at iPhone size by
 `scripts/screenshots.mts`.

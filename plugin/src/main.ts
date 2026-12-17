@@ -4,7 +4,7 @@
  * Contents (search for the § number to jump):
  *   §1 Constants and settings
  *   §2 Pure helpers, unit-tested: 2.1 graph/dates/options · 2.2 daily stream · 2.3 task edits ·
- *      2.4 name collisions · 2.5 shortcuts + all pages
+ *      2.4 name collisions · 2.5 shortcuts + all pages · 2.6 synthesis files
  *   §3 Modals (page picker, text prompt, name-collision prompt)
  *   §4 Tree view: top area (pinned rows, Shortcuts), hierarchy rows, indent guides, long-press
  *   §5 Daily stream view
@@ -12,11 +12,12 @@
  *   §7 Plugin: 7.1 setup/events/backlinks filter · 7.2 model · 7.3 refresh + live blocks ·
  *      7.4 daily notes · 7.5 shortcuts · 7.6 breadcrumbs · 7.7 tree actions + new pages ·
  *      7.8 name collisions · 7.9 moving pages · 7.10 new-page wizard · 7.11 block refs ·
- *      7.12 code blocks (pks-children, pks-due, pks-tasks) · 7.13 updates sooner (BRAT)
+ *      7.12 code blocks (pks-children, pks-due, pks-tasks) · 7.13 updates sooner (BRAT) ·
+ *      7.14 synthesis panel
  *   §8 Exports
  * New code goes in the matching section; a new feature that fits none gets its own § here.
  */
-import { App, Platform, Plugin, ItemView, Menu, Modal, FuzzySuggestModal, Notice, MarkdownView, MarkdownRenderer, MarkdownRenderChild, Component, TFile, setIcon, moment as obsidianMoment } from "obsidian";
+import { App, Platform, Plugin, ItemView, Menu, Modal, FuzzySuggestModal, Notice, MarkdownView, MarkdownRenderer, MarkdownRenderChild, Component, TFile, setIcon, getLinkpath, moment as obsidianMoment } from "obsidian";
 import type { WorkspaceLeaf, TAbstractFile, MarkdownPostProcessorContext } from "obsidian";
 /* obsidian.d.ts types `moment` as the module namespace, which TypeScript won't let you call; it is the moment() function. */
 const moment = obsidianMoment as unknown as typeof import("moment");
@@ -48,6 +49,8 @@ const DEFAULTS = {
   rootName: "Home",
   types: ["note", "hub", "person", "company", "project", "place", "settlement", "document"],
   expanded: [] as string[],
+  /** hidden folder (Obsidian doesn't index dot folders) of synthesis files, one per page: `<folder>/<page name>.md` */
+  synthesisFolder: ".synthesis",
 };
 /** DEFAULTS merged with the plugin's data.json */
 type Settings = typeof DEFAULTS & { rootInit?: boolean };
@@ -353,6 +356,33 @@ function relTime(ms: number, now?: number): string {
   if (d === 1) return "yesterday";
   if (d < 7) return `${d}d ago`;
   return new Date(ms).toISOString().slice(0, 10);
+}
+
+/* ---- §2.6 synthesis files ---- */
+/* A page's synthesis is written by an agent (Claude) into `<synthesisFolder>/<page name>.md` and
+   shown read-only at the bottom of the page (§7.14). Its frontmatter says when it was written
+   (`updated`) and from which notes (`inputs`, vault paths as a block list); the body is Markdown. */
+export type Synthesis = { updated: string, inputs: string[], body: string };
+function parseSynthesis(text: string): Synthesis {
+  const { fm, body } = splitFrontmatter(text);
+  const unquote = (v: string) => v.trim().replace(/^(["'])(.*)\1$/, "$2");
+  let updated = "";
+  const inputs: string[] = [];
+  let inList = false;
+  for (const line of fm.split(/\r?\n/)) {
+    const key = /^([A-Za-z_][\w-]*):(.*)$/.exec(line);
+    if (key) { inList = key[1] === "inputs"; if (key[1] === "updated") updated = unquote(key[2]); continue; }
+    const item = inList ? /^\s*-\s+(.+)$/.exec(line) : null;
+    if (item) inputs.push(unquote(item[1]));
+  }
+  return { updated, inputs, body: body.trim() };
+}
+
+/* Which notes now link to the page that the synthesis wasn't written from (added), and which it was
+   written from that no longer link to it (removed). Either means it may be out of date. */
+function synthesisDrift(inputs: string[], linking: string[]): { added: string[], removed: string[] } {
+  const had = new Set(inputs), now = new Set(linking);
+  return { added: linking.filter((p) => !had.has(p)), removed: inputs.filter((p) => !now.has(p)) };
 }
 
 /* ==================== §3 Modals ==================== */
@@ -1085,6 +1115,10 @@ class PksHierarchy extends Plugin {
   _t: number | null = null;
   _dataDirty = false;
   _dailyCfg: DailyConfig | null = null;
+  /** the rendering component of each synthesis panel, unloaded when the panel redraws */
+  synthComps = new WeakMap<HTMLElement, Component>();
+  /** pages whose synthesis panel is folded (this session only) */
+  synthFolded = new Set<string>();
   /* ---- §7.1 setup, commands, events, backlinks parent: filter ---- */
   async onload() {
         const data: Settings = Object.assign({}, DEFAULTS, (await this.loadData()) || {});
@@ -1124,6 +1158,7 @@ class PksHierarchy extends Plugin {
     this.registerEvent(this.app.metadataCache.on("resolved", dataChanged));
     this.registerEvent(this.app.vault.on("delete", dataChanged));
     this.registerEvent(this.app.vault.on("rename", dataChanged));
+    this.registerEvent(this.app.vault.on("rename", (f, old) => { this.moveSynthesis(f, old).catch((e) => console.error("pks-hierarchy: moving synthesis", e)); }));
     this.registerEvent(this.app.workspace.on("file-open", refresh));
     this.registerEvent(this.app.workspace.on("layout-change", refresh));
     this.registerEvent(this.app.workspace.on("active-leaf-change", refresh));
@@ -1153,6 +1188,7 @@ class PksHierarchy extends Plugin {
     let queued = false;
     const sweep = () => {
       queued = false;
+      document.querySelectorAll<HTMLElement>(".pks-synthesis").forEach((b) => placeSynthesis(b));
       for (const box of document.querySelectorAll(".embedded-backlinks, .backlink-pane")) {
         for (const m of box.querySelectorAll(".search-result-file-match")) {
           const hide = isParentMatch(m.textContent);
@@ -1181,7 +1217,7 @@ class PksHierarchy extends Plugin {
 
   onunload() {
     window.clearTimeout(this.showTimer);
-    document.querySelectorAll(".pks-crumbs").forEach((e) => e.remove());
+    document.querySelectorAll(".pks-crumbs, .pks-synthesis").forEach((e) => e.remove());
   }
 
   /* ---- §7.2 model: which files are notes/pages, page info, graph ---- */
@@ -1242,7 +1278,11 @@ class PksHierarchy extends Plugin {
       for (const leaf of this.app.workspace.getLeavesOfType(ALL_TYPE)) if (leaf.view instanceof AllPagesView) leaf.view.renderList();
       this.refreshBlocks();
     }
-    this.app.workspace.iterateAllLeaves((leaf) => { if (leaf.view instanceof MarkdownView) this.renderCrumbs(leaf.view, g); });
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      if (!(leaf.view instanceof MarkdownView)) return;
+      this.renderCrumbs(leaf.view, g);
+      this.renderSynthesis(leaf.view).catch((e) => console.error("pks-hierarchy: synthesis panel", e));
+    });
   }
 
   /* pks-* code blocks draw once when their note renders; Obsidian redraws them only when that
@@ -2047,9 +2087,101 @@ class PksHierarchy extends Plugin {
     Promise.resolve(run.call(brat.betaPlugins, false)).catch((e) => console.error("pks-hierarchy: BRAT update check", e));
     return true;
   }
+
+  /* ---- §7.14 synthesis panel ----
+   * Like linked references, a page can end with a Synthesis section: a summary of what the notes
+   * linking to it say, written and kept current by an agent, never edited by hand. It lives outside
+   * the page (§2.6) so agent and person never write the same file, and the hidden folder keeps its
+   * links out of the Tree, backlinks and search. Shown read-only, with a mark when notes linking to
+   * the page have come or gone since it was written. */
+  synthesisPath(file: TFile): string { return `${this.settings.synthesisFolder}/${file.basename}.md`; }
+
+  /** notes whose body (not frontmatter) links to `file`, sorted */
+  linkingNotes(file: TFile): string[] {
+    const mc = this.app.metadataCache, out: string[] = [];
+    for (const [src, dests] of Object.entries(mc.resolvedLinks)) {
+      if (src === file.path || !dests[file.path]) continue;
+      const f = this.app.vault.getAbstractFileByPath(src);
+      if (!this.isNote(f)) continue;
+      const links = mc.getFileCache(f)?.links || [];
+      if (links.some((l) => mc.getFirstLinkpathDest(getLinkpath(l.link), src)?.path === file.path)) out.push(src);
+    }
+    return out.sort();
+  }
+
+  async renderSynthesis(view: MarkdownView) {
+    const host = view.contentEl, file = view.file;
+    const drop = () => host.querySelectorAll(".pks-synthesis").forEach((e) => e.remove());
+    if (!file || !this.isPage(file)) return drop();
+    const text = await this.app.vault.adapter.read(this.synthesisPath(file)).catch(() => null);
+    if (view.file !== file) return; // another note opened while reading
+    if (text === null) return drop();
+    const syn = parseSynthesis(text);
+    const drift = synthesisDrift(syn.inputs, this.linkingNotes(file));
+    const sig = [file.path, drift.added.join("|"), drift.removed.join("|"), text].join("\n");
+    host.querySelectorAll<HTMLElement>(".cm-sizer, .markdown-preview-sizer").forEach((sizer) => {
+      let box = sizer.querySelector<HTMLElement>(":scope > .pks-synthesis");
+      if (!box) box = sizer.createDiv({ cls: "pks-synthesis" });
+      placeSynthesis(box);
+      if (box.dataset.sig === sig) return; // nothing it shows has changed
+      box.dataset.sig = sig;
+      this.fillSynthesis(box, file, syn, drift);
+    });
+  }
+
+  fillSynthesis(box: HTMLElement, file: TFile, syn: Synthesis, drift: { added: string[], removed: string[] }) {
+    const old = this.synthComps.get(box);
+    if (old) this.removeChild(old);
+    box.empty();
+    box.toggleClass("is-folded", this.synthFolded.has(file.path));
+    const head = box.createDiv({ cls: "pks-synthesis-head" });
+    head.createSpan({ cls: "pks-synthesis-title", text: "Synthesis" });
+    const n = syn.inputs.length;
+    head.createSpan({ cls: "pks-synthesis-meta", text: `by Claude · ${syn.updated.slice(0, 10) || "undated"} · from ${n} note${n === 1 ? "" : "s"}` });
+    const changed = drift.added.length + drift.removed.length;
+    if (changed) {
+      const chip = head.createSpan({ cls: "pks-chip pks-warn pks-synthesis-stale", text: `${changed} note${changed === 1 ? "" : "s"} changed since` });
+      chip.title = [...drift.added.map((p) => "+ " + p), ...drift.removed.map((p) => "− " + p)].join("\n");
+    }
+    head.addEventListener("click", () => {
+      const folded = !box.hasClass("is-folded");
+      box.toggleClass("is-folded", folded);
+      if (folded) this.synthFolded.add(file.path); else this.synthFolded.delete(file.path);
+    });
+    const body = box.createDiv({ cls: "pks-synthesis-body markdown-rendered" });
+    const comp = this.addChild(new Component());
+    this.synthComps.set(box, comp);
+    MarkdownRenderer.render(this.app, syn.body, body, file.path, comp);
+    // rendered links don't navigate by themselves outside a note's own view
+    body.addEventListener("click", (e) => {
+      const a = (e.target as HTMLElement).closest("a.internal-link");
+      if (!a) return;
+      e.preventDefault();
+      this.app.workspace.openLinkText(a.getAttribute("data-href") || a.textContent || "", file.path, false);
+    });
+  }
+
+  /** a page renamed: take its synthesis file along */
+  async moveSynthesis(f: TAbstractFile, oldPath: string) {
+    if (!(f instanceof TFile) || f.extension !== "md") return;
+    const oldName = (oldPath.split("/").pop() || "").replace(/\.md$/, "");
+    if (oldName === f.basename) return;
+    const a = this.app.vault.adapter, from = `${this.settings.synthesisFolder}/${oldName}.md`, to = this.synthesisPath(f);
+    if (await a.exists(from) && !(await a.exists(to))) await a.rename(from, to);
+  }
+}
+
+/* Keep a synthesis panel right above the page's linked references (Obsidian adds those later and
+   redraws them, so this runs from the backlinks sweep too); without them, last in the page. */
+function placeSynthesis(box: HTMLElement) {
+  const sizer = box.parentElement;
+  if (!sizer) return;
+  const refs = sizer.querySelector(":scope > .embedded-backlinks");
+  if (refs) { if (box.nextElementSibling !== refs) refs.before(box); }
+  else if (box.nextElementSibling) sizer.appendChild(box);
 }
 
 /* ==================== §8 Exports (_core = pure helpers for test/unit.mts) ==================== */
 export default PksHierarchy;
 /** pure helpers, for the unit tests */
-export const _core = { isParentMatch, shortDay, parseLinkValues, buildGraph, ancestorChain, descendants, parseOptions, toISODate, dayDiff, collectDue, sanitizeName, todayISO, splitFrontmatter, fillTemplate, streamDays, caretOffset, isUntouchedDay, splitQualified, qualifiedName, findNameMatches, findCollisions, aliasList, isStarred, shortcutList, filterPages, relTime, taskText, setTaskText, findTaskLine, taskDue };
+export const _core = { isParentMatch, shortDay, parseLinkValues, buildGraph, ancestorChain, descendants, parseOptions, toISODate, dayDiff, collectDue, sanitizeName, todayISO, splitFrontmatter, fillTemplate, streamDays, caretOffset, isUntouchedDay, splitQualified, qualifiedName, findNameMatches, findCollisions, aliasList, isStarred, shortcutList, filterPages, relTime, taskText, setTaskText, findTaskLine, taskDue, parseSynthesis, synthesisDrift };

@@ -343,3 +343,16 @@ test("media: timestamps, preview sources, PDF text layer", () => {
   assert.equal(media.hasTextLayer("Invoice ".repeat(20)), true);
   assert.deepEqual(media.QUALITIES, [...media.QUALITIES].sort((a, b) => b - a), "qualities best first");
 });
+
+test("parseSynthesis reads updated, inputs and the body", () => {
+  const s = core.parseSynthesis('---\nupdated: "2026-01-02T03:04:00Z"\ninputs:\n  - Pages/Sam Rivera – Spare key.md\n  - "Daily/2026-01-01.md"\nmodel: x\n---\n\n## Summary\nText.\n');
+  assert.equal(s.updated, "2026-01-02T03:04:00Z");
+  assert.deepStrictEqual(s.inputs, ["Pages/Sam Rivera – Spare key.md", "Daily/2026-01-01.md"]);
+  assert.equal(s.body, "## Summary\nText.");
+  assert.deepStrictEqual(core.parseSynthesis("Just text"), { updated: "", inputs: [], body: "Just text" });
+});
+
+test("synthesisDrift lists notes added and removed since", () => {
+  assert.deepStrictEqual(core.synthesisDrift(["a", "b"], ["b", "c"]), { added: ["c"], removed: ["a"] });
+  assert.deepStrictEqual(core.synthesisDrift(["a"], ["a"]), { added: [], removed: [] });
+});

@@ -469,6 +469,54 @@ step("Linked references", async () => {
   await shot("16b-backlinks-ideas");
 });
 
+step("Synthesis panel", async () => {
+  // an agent's synthesis file for Sam Rivera, written from every note that links to the page now
+  const inputs: string[] = await page.evaluate((js) => { const p = eval(js); return p.linkingNotes(app.vault.getAbstractFileByPath("Pages/Sam Rivera.md")); }, plugin);
+  check(inputs.length >= 2, `linkingNotes finds the notes that link to the page (${inputs.join(", ")})`);
+  await page.evaluate(async (inputs) => {
+    const a = app.vault.adapter;
+    if (!(await a.exists(".synthesis"))) await a.mkdir(".synthesis");
+    await a.write(".synthesis/Sam Rivera.md", `---\nupdated: 2026-01-02T03:04:00Z\ninputs:\n${inputs.map((i) => `  - "${i}"`).join("\n")}\n---\n\n## Summary\nSam is moving to Denver and works with [[Globex]].\n\n## Gaps\n- When he moves.\n`);
+  }, inputs);
+  await page.evaluate(() => app.workspace.openLinkText("Sam Rivera", "", false));
+  await sleep(2000);
+  const box = page.locator(".workspace-leaf.mod-active .pks-synthesis:visible");
+  check(await box.count() === 1, "the page shows its synthesis");
+  check(/Synthesis/.test(await box.first().innerText()) && /moving to Denver/.test(await box.first().innerText()), "…with title and rendered text");
+  check(await box.first().locator(".pks-synthesis-stale").count() === 0, "…not marked out of date while its inputs match");
+  const where = await page.evaluate(() => { const b = document.querySelector(".workspace-leaf.mod-active .pks-synthesis"); return { inEditor: !!b?.closest(".cm-content"), beforeRefs: !!b?.nextElementSibling?.matches(".embedded-backlinks"), refs: !!b?.parentElement?.querySelector(":scope > .embedded-backlinks") }; });
+  check(!where.inEditor, "it is outside the editable text (read-only)");
+  check(!where.refs || where.beforeRefs, `it sits right above linked references (${JSON.stringify(where)})`);
+  await page.evaluate(() => { const s = document.querySelector(".workspace-leaf.mod-active .cm-scroller, .workspace-leaf.mod-active .markdown-preview-view"); const b = document.querySelector(".workspace-leaf.mod-active .pks-synthesis"); if (s && b) s.scrollTop = (b as HTMLElement).offsetTop - 80; });
+  await shot("26-synthesis");
+  // a new note linking to the page marks the synthesis out of date
+  await page.evaluate(async () => { await app.vault.create("Pages/Sam Rivera – Bike.md", "---\ntype: note\nparent: \"[[Sam Rivera]]\"\ncreated: 2026-01-03\n---\n\n- [[Sam Rivera]] lent me his bike\n"); });
+  await sleep(2500);
+  check(/1 note changed since/.test(await box.first().innerText()), "a new note linking to the page marks it out of date");
+  // tapping its title folds it
+  await box.first().locator(".pks-synthesis-head").click();
+  check(await page.locator(".workspace-leaf.mod-active .pks-synthesis.is-folded .pks-synthesis-body:visible").count() === 0, "tapping the title folds it");
+  await box.first().locator(".pks-synthesis-head").click();
+  // a link in it opens the page
+  await box.first().locator("a.internal-link", { hasText: "Globex" }).click();
+  await sleep(1000);
+  check(await page.evaluate(() => app.workspace.getActiveFile()?.path) === "Pages/Globex.md", "a link in the synthesis opens its page");
+  check(await page.locator(".workspace-leaf.mod-active .pks-synthesis").count() === 0, "a page without a synthesis file shows none");
+  // renaming a page takes its synthesis file along
+  const moved = await page.evaluate(async () => {
+    const a = app.vault.adapter;
+    const f = await app.vault.create("Pages/Initech.md", "---\ntype: company\nparent: \"[[Companies]]\"\ncreated: 2026-01-03\n---\n");
+    await a.write(".synthesis/Initech.md", "---\nupdated: 2026-01-03\ninputs:\n---\nA company.\n");
+    await app.fileManager.renameFile(f, "Pages/Initech (software).md");
+    await new Promise((r) => setTimeout(r, 1000));
+    const r = { old: await a.exists(".synthesis/Initech.md"), now: await a.exists(".synthesis/Initech (software).md") };
+    await app.vault.delete(app.vault.getAbstractFileByPath("Pages/Initech (software).md")!);
+    await app.vault.delete(app.vault.getAbstractFileByPath("Pages/Sam Rivera – Bike.md")!);
+    return r;
+  });
+  check(!moved.old && moved.now, "renaming a page moves its synthesis file");
+});
+
 step("Shortcuts and All pages", async () => {
   // ---- Shortcuts (starred pages) + All pages ---- (dark theme, as on the owner's phone)
   await page.evaluate(() => { app.changeTheme("obsidian"); });
