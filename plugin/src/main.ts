@@ -194,6 +194,8 @@ function shortDay(iso: string): string {
   return ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1] + " " + d;
 }
 
+const sleep = (ms: number) => new Promise<void>((done) => window.setTimeout(done, ms));
+
 /* "---\nfm\n---\nbody" -> {fm: "---\nfm\n---\n", body, offset: lines before body} */
 function splitFrontmatter(text: string | null | undefined): { fm: string, body: string, offset: number } {
   const m = (text || "").match(/^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/);
@@ -1695,30 +1697,49 @@ class PksHierarchy extends Plugin {
       const file = this.fileAt(r.path);
       if (!file) continue;
       const dest = `${file.parent ? file.parent.path + "/" : ""}${r.newName}.md`.replace(/^\//, "");
+      const linkers = await this.plainLinkers(file); // before the rename, while the links still read [[Old]]
       await this.app.fileManager.renameFile(file, dest);
       await this.app.fileManager.processFrontMatter(file, (fm) => {
         const cur = aliasList(fm.aliases);
         if (!cur.some((a) => norm(a) === norm(base))) cur.push(base);
         fm.aliases = cur;
       });
-      await this.showLinksAs(file, base);
+      await this.showLinksAs(file, base, linkers);
     }
     return renames.length;
   }
 
-  /* after a rename, turn plain [[New Name]] links in bodies (not frontmatter) into [[New Name|display]] */
-  async showLinksAs(file, display) {
+  /* the notes whose body links to `file` as a plain [[Name]]: the links a rename turns into [[New Name]] */
+  async plainLinkers(file: TFile): Promise<string[]> {
+    const link = `[[${file.basename}]]`;
+    const out: string[] = [];
+    for (const [from, to] of Object.entries(this.app.metadataCache.resolvedLinks || {})) {
+      const f = to[file.path] ? this.fileAt(from) : null;
+      if (f && splitFrontmatter(await this.app.vault.cachedRead(f)).body.includes(link)) out.push(from);
+    }
+    return out;
+  }
+
+  /* after a rename, turn plain [[New Name]] links in bodies (not frontmatter) into [[New Name|display]].
+     Obsidian rewrites links in the background after renameFile returns (seconds on a slow device), so
+     each note is retried until its [[New Name]] shows up, for up to 10 s. */
+  async showLinksAs(file: TFile, display: string, linkers: string[]) {
     const target = file.basename;
+    const plain = `[[${target}]]`;
     const re = new RegExp(`\\[\\[${target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\]\\]`, "g");
-    const sources = Object.entries(this.app.metadataCache.resolvedLinks || {}).filter(([, to]) => to[file.path]).map(([from]) => from);
-    for (const src of sources) {
-      const f = this.fileAt(src);
-      if (!f) continue;
-      await this.app.vault.process(f, (data) => {
-        const m = data.match(/^---\n[\s\S]*?\n---\n?/);
-        const head = m ? m[0] : "";
-        return head + data.slice(head.length).replace(re, `[[${target}|${display}]]`);
-      });
+    const pending = new Set(linkers);
+    for (let tries = 0; pending.size && tries < 40; tries++) {
+      if (tries) await sleep(250);
+      for (const src of [...pending]) {
+        const f = this.fileAt(src);
+        if (!f) { pending.delete(src); continue; }
+        await this.app.vault.process(f, (data) => {
+          const { fm, body } = splitFrontmatter(data);
+          if (!body.includes(plain)) return data;
+          pending.delete(src);
+          return fm + body.replace(re, `[[${target}|${display}]]`);
+        });
+      }
     }
   }
 
@@ -1807,13 +1828,14 @@ class PksHierarchy extends Plugin {
       onDifferent: async (newName, renames) => {
         await this.qualifyExisting(name, renames);
         const dest = `${file.parent ? file.parent.path + "/" : ""}${newName}.md`.replace(/^\//, "");
+        const linkers = norm(newName) !== norm(name) ? await this.plainLinkers(file) : [];
         if (norm(newName) !== norm(name)) {
           this.creating.add(dest);
           await this.app.fileManager.renameFile(file, dest);
           setTimeout(() => this.creating.delete(dest), 3000);
         }
         await fill(file, this.aliasFor(name, newName).filter((a) => a !== file.basename));
-        if (norm(newName) !== norm(name)) await this.showLinksAs(file, name);
+        if (linkers.length) await this.showLinksAs(file, name, linkers);
       },
     });
   }
