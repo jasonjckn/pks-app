@@ -1,13 +1,15 @@
-/* Download the pinned tools in scripts/versions.json into .tools/ (git-ignored), each once:
- * the Obsidian desktop app (e2e, screenshots), Roam Backlinks (test vaults), BRAT (new vaults),
+/* Download the pinned tools in scripts/versions.json and the plugins in scripts/plugin-pins.json into
+ * .tools/ (git-ignored), each once: the Obsidian desktop app (e2e, screenshots), Roam Backlinks (test
+ * vaults) and BRAT (new vaults), each plugin file checked against its pinned SHA-256,
  * gitleaks (privacy) and, when the running Node is older than 26, Node itself (`.tools/node`, checked
- * against nodejs.org's SHA-256 list; setup.mts puts it first on PATH). CI caches .tools/ keyed on versions.json and this file, so a cache hit skips it.
+ * against nodejs.org's SHA-256 list; setup.mts puts it first on PATH). CI caches .tools/ keyed on both pin files and this file, so a cache hit skips it.
  *   node scripts/tools.mts
  * Needs github.com and its release downloads; uses curl and tar. */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { readPins, isPin, pinProblems } from "./plugin-pins.mts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const tools = path.join(root, ".tools");
@@ -28,16 +30,21 @@ if (!have("obsidian-app", v.obsidian)) {
   fs.writeFileSync(path.join(tools, "obsidian-app/.version"), v.obsidian);
 }
 
-/** The three release files an Obsidian plugin ships. */
-function plugin(dir: string, repo: string, tag: string) {
-  if (have(dir, tag)) return;
-  console.log(`== ${dir} ${tag}`);
-  fs.mkdirSync(path.join(tools, dir), { recursive: true });
-  for (const f of ["main.js", "manifest.json", "styles.css"]) get(`https://github.com/${repo}/releases/download/${tag}/${f}`, path.join(dir, f));
-  fs.writeFileSync(path.join(tools, dir, ".version"), tag);
+/* Plugins we don't own, into .tools/<plugin id>/. Roam Backlinks is a commit of our fork, which keeps
+ * cancel() on the wrapped changed() debounce, until upstream (matsurimw/roam-backlinks) releases that fix. */
+const pins = readPins(path.join(root, "scripts/plugin-pins.json"));
+for (const [id, pin] of Object.entries(pins)) {
+  if (!isPin(pin)) continue;
+  const dir = path.join(tools, id);
+  if (have(id, pin.commit) && !pinProblems(dir, pin).length) continue;
+  console.log(`== ${id} ${pin.commit}`);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of Object.keys(pin.files)) get(`${pin.from}/${f}`, path.join(dir, f));
+  const bad = pinProblems(dir, pin);
+  if (bad.length) throw new Error(`${id}: downloaded files don't match scripts/plugin-pins.json:\n${bad.join("\n")}`);
+  fs.writeFileSync(path.join(dir, ".version"), pin.commit);
 }
-plugin("roam-backlinks", "matsurimw/roam-backlinks", v["roam-backlinks"]);
-plugin("brat", "tfthacker/obsidian42-brat", v.brat);
 
 const gl = path.join(tools, "gitleaks");
 let glv = "";
@@ -63,4 +70,4 @@ if (!("Temporal" in globalThis) && process.platform === "linux" && !have("node",
   for (const f of ["node.tar.xz", "node.sums"]) fs.rmSync(path.join(tools, f));
   fs.writeFileSync(path.join(tools, "node/.version"), v.node);
 }
-console.log(`tools ok: obsidian ${v.obsidian}, roam-backlinks ${v["roam-backlinks"]}, brat ${v.brat}, gitleaks ${v.gitleaks}`);
+console.log(`tools ok: obsidian ${v.obsidian}, ${Object.entries(pins).filter(([, p]) => isPin(p)).map(([id, p]) => `${id} ${(p as { commit: string }).commit.slice(0, 7)}`).join(", ")}, gitleaks ${v.gitleaks}`);

@@ -518,6 +518,23 @@ step("Linked references", 4, async () => {
   const it = await bl.innerText();
   check(/build a shed/.test(it) && /keyboard/.test(it), "Ideas lists the ideas bullets from both daily notes");
   await shot("16b-backlinks-ideas");
+
+  // Roam Backlinks wraps the result list's changed(), a debounce whose cancel() Obsidian calls when it
+  // stops a running backlink search (opening another page does that: loadFile → recomputeBacklink).
+  // With Roam Backlinks 1.3.1 that threw "this.changed.cancel is not a function" in loadFile and left
+  // "Failed to open" (CI, 2026-12-21). Stopped in the same task the search started in, so it is still
+  // running: opening a page instead awaits a file read, and a small vault's search is done by then.
+  const mid = await page.evaluate(() => {
+    const view: any = app.workspace.getMostRecentLeaf()?.view, bx = view?.backlinks, dom = bx?.backlinkDom;
+    const hooked = !!dom?.__bdHooked;
+    bx.recomputeBacklink(view.file);
+    const running = !!bx.backlinkQueue?.runnable?.isRunning();
+    let threw = "";
+    try { bx.stopBacklinkSearch(); } catch (e: any) { threw = String(e?.message ?? e); }
+    return { hooked, running, threw, loading: dom.el.classList.contains("is-loading") };
+  });
+  check(mid.hooked && mid.running, `a backlink search hooked by Roam Backlinks is running (${JSON.stringify({ hooked: mid.hooked, running: mid.running })})`);
+  check(mid.threw === "" && !mid.loading, `stopping it mid-search, as opening another page does, doesn't throw (${JSON.stringify({ threw: mid.threw, loading: mid.loading })})`);
 });
 
 step("Synthesis panel", 4, async () => {

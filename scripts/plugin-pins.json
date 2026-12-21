@@ -1,0 +1,25 @@
+{
+  "pks-hierarchy": {
+    "unpinned": "ours: BRAT installs each jasonjckn/pks-app release"
+  },
+  "roam-backlinks": {
+    "repo": "https://github.com/jasonjckn/roam-backlinks",
+    "commit": "b7f232cc0f38a137babb61ba4f4f8c40026502c2",
+    "from": "https://raw.githubusercontent.com/jasonjckn/roam-backlinks/b7f232cc0f38a137babb61ba4f4f8c40026502c2",
+    "files": {
+      "main.js": "7ff4eb73c270fa77cc5f366a93af53d2ac1081577aa2c057b480140667c67108",
+      "manifest.json": "bad7f2f3987b0937f85aa5126a53abb6cfcea3feda22f50dff95bd7255363c94",
+      "styles.css": "f8766710cbd6a4e8848b133d67d5a9c779183c522afefe01a6fcd9bca41c1cf7"
+    }
+  },
+  "obsidian42-brat": {
+    "repo": "https://github.com/tfthacker/obsidian42-brat",
+    "commit": "e61b74abc5c967cd31fb01654b796ad651da6250",
+    "from": "https://github.com/tfthacker/obsidian42-brat/releases/download/2.2.0",
+    "files": {
+      "main.js": "d2fb579d4e83162aa13fc14f8f87d593bc2294529bddec6ea74011dc0f84b72c",
+      "manifest.json": "42fc033124eada81cbda727061b22e9cc0588bf993366cd9c23ba72fd8e81e01",
+      "styles.css": "47bbeb6e1692083e7ac668e87759c76fce7c3085265808b3d3d365742191d5f9"
+    }
+  }
+}

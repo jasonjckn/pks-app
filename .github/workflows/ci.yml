@@ -5,7 +5,7 @@
 #   release  on main, when manifest.json's version has no release yet: publishes the very
 #            main.js / manifest.json / styles.css that check built, with notes from the commits
 #            since the previous release. BRAT installs from these releases.
-# Speed: npm and the pinned tools (.tools/, scripts/versions.json) are cached; a newer push to
+# Speed: npm and the pinned tools (.tools/, scripts/versions.json, scripts/plugin-pins.json) are cached; a newer push to
 # the same branch cancels the run before it; doc-only pushes skip CI.
 # Public repo, so Actions minutes are free; while the repo is private every job is skipped, so
 # CI never spends the owner's private-repo minutes.
@@ -36,7 +36,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: .tools
-          key: tools-${{ runner.os }}-${{ hashFiles('scripts/versions.json', 'scripts/tools.mts') }}
+          key: tools-${{ runner.os }}-${{ hashFiles('scripts/versions.json', 'scripts/plugin-pins.json', 'scripts/tools.mts') }}
       - run: npm ci --no-audit --no-fund
       - run: node scripts/tools.mts
       - run: npm test # type check, build into dist/, unit tests (privacy-scan and new-vault included)
@@ -66,7 +66,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .tools
-          key: tools-${{ runner.os }}-${{ hashFiles('scripts/versions.json', 'scripts/tools.mts') }}
+          key: tools-${{ runner.os }}-${{ hashFiles('scripts/versions.json', 'scripts/plugin-pins.json', 'scripts/tools.mts') }}
       - name: xvfb and Electron libraries
         if: steps.need.outputs.run == 'true'
         run: |
