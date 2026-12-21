@@ -28,16 +28,18 @@ if (!have("obsidian-app", v.obsidian)) {
   fs.writeFileSync(path.join(tools, "obsidian-app/.version"), v.obsidian);
 }
 
-/** The three release files an Obsidian plugin ships. */
-function plugin(dir: string, repo: string, tag: string) {
-  if (have(dir, tag)) return;
-  console.log(`== ${dir} ${tag}`);
+/** The three files an Obsidian plugin ships, from `base` (a release download or a commit's raw files). */
+function plugin(dir: string, base: string, version: string) {
+  if (have(dir, version)) return;
+  console.log(`== ${dir} ${version}`);
   fs.mkdirSync(path.join(tools, dir), { recursive: true });
-  for (const f of ["main.js", "manifest.json", "styles.css"]) get(`https://github.com/${repo}/releases/download/${tag}/${f}`, path.join(dir, f));
-  fs.writeFileSync(path.join(tools, dir, ".version"), tag);
+  for (const f of ["main.js", "manifest.json", "styles.css"]) get(`${base}/${f}`, path.join(dir, f));
+  fs.writeFileSync(path.join(tools, dir, ".version"), version);
 }
-plugin("roam-backlinks", "matsurimw/roam-backlinks", v["roam-backlinks"]);
-plugin("brat", "tfthacker/obsidian42-brat", v.brat);
+// Roam Backlinks: a commit of our fork, which keeps cancel() on the wrapped changed() debounce,
+// until upstream (matsurimw/roam-backlinks) releases that fix
+plugin("roam-backlinks", `https://raw.githubusercontent.com/jasonjckn/roam-backlinks/${v["roam-backlinks"]}`, v["roam-backlinks"]);
+plugin("brat", `https://github.com/tfthacker/obsidian42-brat/releases/download/${v.brat}`, v.brat);
 
 const gl = path.join(tools, "gitleaks");
 let glv = "";

@@ -18,7 +18,8 @@ const FILES = ["main.js", "manifest.json", "styles.css"];
 export function sources(local: boolean): Record<string, string> {
   return {
     "pks-hierarchy": local ? path.join(root, "dist") : "https://github.com/jasonjckn/pks-app/releases/latest/download",
-    "roam-backlinks": `https://github.com/matsurimw/roam-backlinks/releases/download/${versions["roam-backlinks"]}`,
+    // a commit of our fork until upstream releases its changed().cancel fix (see tools.mts)
+    "roam-backlinks": `https://raw.githubusercontent.com/jasonjckn/roam-backlinks/${versions["roam-backlinks"]}`,
     "obsidian42-brat": `https://github.com/tfthacker/obsidian42-brat/releases/download/${versions.brat}`,
   };
 }
