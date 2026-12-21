@@ -15,6 +15,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import fs from "node:fs";
+import { builtinModules } from "node:module";
 import { noteFiles } from "../reminders/reminders.mts";
 import { readNotes, loadCore } from "./plugin-core.mts";
 import { readPins, isPin, pinProblems } from "./plugin-pins.mts";
@@ -222,4 +223,26 @@ test("vault: topic pages that notes link to have a synthesis", { skip: !fs.exist
   const missing = readPages().filter(p => types.includes(p.type) && (idx.get(p.name)?.counted || 0) > 0 && !fs.existsSync(path.join(synthDir, p.name + ".md")))
     .map(p => `${p.name}: a ${p.type} page notes link to, with no synthesis`);
   assert.deepStrictEqual(missing, []);
+});
+
+// Phone and Mac load the same committed plugins and settings, so a plugin that can't run on mobile
+// breaks the phone silently: Obsidian just skips it there.
+const pluginsDir = path.join(vault, ".obsidian/plugins");
+const enabledFile = path.join(vault, ".obsidian/community-plugins.json");
+const nodeModules = new Set([...builtinModules, "electron"]);
+test("plugins: every enabled plugin is committed and runs on mobile", { skip: !fs.existsSync(enabledFile) && "no community-plugins.json" }, () => {
+  const problems: string[] = [];
+  for (const id of JSON.parse(fs.readFileSync(enabledFile, "utf8")) as string[]) {
+    const dir = path.join(pluginsDir, id);
+    if (!fs.existsSync(path.join(dir, "main.js")) || !fs.existsSync(path.join(dir, "manifest.json"))) { problems.push(`${id}: enabled but its main.js/manifest.json isn't in the vault`); continue; }
+    if (JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")).isDesktopOnly === true) problems.push(`${id}: manifest says isDesktopOnly`);
+    const js = fs.readFileSync(path.join(dir, "main.js"), "utf8");
+    // a Node/Electron module is fine only behind a Platform.isDesktop / isMobile check, as BRAT does for "os"
+    for (const m of js.matchAll(/require\(\s*["']((?:node:)?[\w/.-]+)["']\s*\)/g)) {
+      if (!nodeModules.has(m[1].replace(/^node:/, ""))) continue;
+      if (/is(Desktop|Mobile)/.test(js.slice(Math.max(0, m.index - 80), m.index))) continue;
+      problems.push(`${id}: require("${m[1]}") without a Platform.isDesktop check`);
+    }
+  }
+  assert.deepEqual(problems, [], "plugins that wouldn't run on the phone:\n" + problems.join("\n"));
 });
