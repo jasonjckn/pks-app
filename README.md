@@ -88,7 +88,7 @@ once, a minute after start, which a quick visit on a phone never reaches. Nothin
 
 ```sh
 .claude/setup.sh      # npm packages, pinned tools in .tools/, xvfb, the pre-commit hook
-npm test              # type check, build dist/, unit and property tests
+npm test              # type check, build dist/, unit and property tests, then the sync tests
 npm run coverage      # the same, with a line/branch coverage table
 npm run e2e           # the plugin in the real Obsidian desktop app, under xvfb: 4 apps side by side
 npm run e2e:serial    # the same checks in one app, in order
@@ -130,6 +130,26 @@ Everything a vault runs is code here, so a vault repo holds only notes and setti
   `transcribe <audio> [--timestamps]` (English speech, NVIDIA Parakeet TDT 0.6B v2 through
   sherpa-onnx's Node addon, about 18x real time on 4 CPU cores). Needs ffmpeg, ImageMagick and
   poppler. `npm run media-selftest` runs them on real files (downloads the 480 MB model; not in CI).
+- **Sync** (`sync/sync.mts`): keeps a computer's clone of a vault in step with its upstream so
+  that one sitting becomes one commit, pushed when the caller says the user has left, with pulls
+  in between. `node sync/sync.mts --vault DIR [--prefix TEXT] [--leave] [--settle S] [--quiet S]
+  [--commit-after S] [--timeout S] [--now ISO]`. Without `--leave` (timer mode, every minute or
+  so) it waits while an uncommitted file changed in the last `--quiet` s (60), commits only what
+  a pull needs or what is `--commit-after` s old (600), pulls and pushes. `--leave` waits for
+  autosave to settle (`--settle`, 3 s), commits everything as `<prefix>: <pages>` (`edits: Globex,
+  2026-01-01 +2`), pulls and pushes; with nothing to send it touches no network. Change times are
+  ctimes; `--now` moves the clock for tests. It rebases, never merges, never stashes and never
+  leaves a conflict; `--timeout` (20 s) bounds the whole run. Exit status: 0 done or waiting,
+  1 other failure (offline, merge in progress, out of time), 2 conflict (local commits kept
+  unpushed), 3 push failed. The caller supplies the schedule, the "left" signal, a lock (it
+  assumes one run at a time: `lockf`, `flock`) and any notifications. The file is self-contained
+  (Node built-ins only), so a machine can fetch it at a pinned commit and run it with Node and
+  git alone:
+
+  ```sh
+  curl -fsSL -o sync.mts https://raw.githubusercontent.com/jasonjckn/pks-app/<commit>/sync/sync.mts
+  node sync.mts --vault ~/vault --prefix "laptop edits" --leave
+  ```
 - **`scripts/check-vault.mts <vault>`**: the vault's own rules (frontmatter is YAML Obsidian reads, every page has a parent, only
   Home is a root, no two pages share a name or alias, links name pages exactly (a link to a page that doesn't
   exist yet is allowed: Obsidian creates it when tapped), attachments exist, Routing table matches
