@@ -9,7 +9,7 @@ import path from "node:path";
 import { scan, mask } from "./privacy-scan.mts";
 
 /** Page names and aliases worth matching (4+ characters). Left out as generic: hubs, and one-word
- * `type: note` topic pages (an idea such as "Sleep" or "Caffeine" names a concept, not something
+ * `type: topic` (or older `type: note`) pages (an idea such as "Sleep" or "Caffeine" names a concept, not something
  * private, and would match ordinary code). People, companies, sources etc. are always in. */
 export function denylist(vault: string): string[] {
   const terms = new Set<string>();
@@ -18,7 +18,7 @@ export function denylist(vault: string): string[] {
     const text = fs.readFileSync(path.join(pages, f), "utf8");
     const fm = /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? "";
     const name = f.slice(0, -3);
-    if (/^type:\s*hub\b/m.test(fm) || (/^type:\s*note\b/m.test(fm) && !/\s/.test(name))) continue;
+    if (/^type:\s*hub\b/m.test(fm) || (/^type:\s*(note|topic)\b/m.test(fm) && !/\s/.test(name))) continue;
     terms.add(name);
     const a = /^aliases:\s*\[(.*)\]/m.exec(fm)?.[1];
     if (a) for (const x of a.split(",")) terms.add(x.trim().replace(/^["']|["']$/g, ""));
