@@ -103,8 +103,10 @@ node scripts/screenshots.mts   # the README's screenshots, from a made-up demo v
   `scripts/e2e-parallel.mts` runs one Obsidian per group, so a step may only use what earlier
   steps of its own group made. Waits are `settle()`: until the app is idle, never a fixed sleep.
 - Dependencies are pinned exactly. Only `yaml` runs outside tests (check-vault); the plugin bundles none.
-- Tool versions (Obsidian, Roam Backlinks, BRAT, gitleaks, Node) are pinned in `scripts/versions.json`;
-  `scripts/tools.mts` downloads them into `.tools/`.
+- Tool versions (Obsidian, gitleaks, Node) are pinned in `scripts/versions.json`, and the plugins we
+  don't own (Roam Backlinks, BRAT) in `scripts/plugin-pins.json`: repo, full commit SHA, download URL
+  and each file's SHA-256. `scripts/tools.mts` downloads them into `.tools/` and fails on a hash
+  mismatch. To bump a plugin, audit the diff first, then update its entry (new commit, URL, hashes).
 
 ## Vault tools
 
