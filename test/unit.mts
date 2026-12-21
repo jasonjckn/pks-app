@@ -331,6 +331,31 @@ test("check-vault allows links to pages not made yet, but not a near-miss of an 
   assert.match(r.stdout + r.stderr, /sam rivera \(link \[\[Sam Rivera\]\] instead\)/);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+test("check-vault: every enabled plugin is committed and runs on mobile", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
+  fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
+  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  const plugin = (id: string, manifest: object, js: string) => {
+    fs.mkdirSync(path.join(tmp, ".obsidian/plugins", id), { recursive: true });
+    fs.writeFileSync(path.join(tmp, ".obsidian/plugins", id, "manifest.json"), JSON.stringify({ id, ...manifest }));
+    fs.writeFileSync(path.join(tmp, ".obsidian/plugins", id, "main.js"), js);
+  };
+  const enable = (...ids: string[]) => fs.writeFileSync(path.join(tmp, ".obsidian/community-plugins.json"), JSON.stringify(ids));
+  plugin("ok", { isDesktopOnly: false }, `var o=require("obsidian"),h=e.Platform.isDesktop?window.require("os"):null;`);
+  enable("ok");
+  assert.equal(run().status, 0, run().stdout);
+  plugin("desk", { isDesktopOnly: true }, `require("obsidian")`);
+  plugin("node", {}, `const fs = require("fs"), cp = require('node:child_process');`);
+  enable("ok", "desk", "node", "missing");
+  const r = run(), out = r.stdout + r.stderr;
+  assert.notEqual(r.status, 0);
+  assert.match(out, /desk: manifest says isDesktopOnly/);
+  assert.match(out, /node: require\("fs"\) without a Platform\.isDesktop check/);
+  assert.match(out, /node: require\("node:child_process"\) without/);
+  assert.match(out, /missing: enabled but its main\.js\/manifest\.json isn't in the vault/);
+  assert.doesNotMatch(out, /ok: /);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
 test("check-vault: source page names follow <Author> – <Title> (<date>)", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
   fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
