@@ -342,6 +342,9 @@ test("check-vault: plugins match .obsidian/plugin-pins.json", () => {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "main.js"), "module.exports = {};\n");
   fs.writeFileSync(path.join(dir, "manifest.json"), '{"id":"made-up"}\n');
+  // "ours" is enabled too, so it needs its files for the mobile check, but no pin
+  fs.mkdirSync(path.join(obs, "plugins/ours"));
+  for (const f of ["main.js", "manifest.json"]) fs.copyFileSync(path.join(dir, f), path.join(obs, "plugins/ours", f));
   const hash = (f: string) => sha256(path.join(dir, f));
   const pin = { repo: "https://example.com/made-up", commit: "a".repeat(40), from: "https://example.com/made-up/raw", files: { "main.js": hash("main.js"), "manifest.json": hash("manifest.json") } };
   fs.writeFileSync(path.join(obs, "community-plugins.json"), JSON.stringify(["made-up", "ours"]));
