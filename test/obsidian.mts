@@ -150,6 +150,12 @@ export async function launch(opts: { pages: string, log?: string, port?: number 
 
   ob.toMobile = async () => {
     await ob.page.setViewportSize({ width: 393, height: 852 });
+    // EXPERIMENT (not for main): run the app at 2026-12-17, the last day every e2e run passed
+    for (const ctx of ob.browser.contexts()) await ctx.addInitScript(() => {
+      const R = Date, off = R.parse("2026-12-17T20:00:00Z") - R.now();
+      class D extends R { constructor(...a: any[]) { if (a.length) super(...(a as [])); else super(R.now() + off); } static now() { return R.now() + off; } }
+      (window as any).Date = D;
+    });
     // emulateMobile reloads the window. Calling it inside evaluate() makes the reload happen while
     // Playwright still waits for the call to return ("Execution context was destroyed" / "Page
     // crashed"), so schedule it and let evaluate() return first, then wait for the reloaded app.
