@@ -379,7 +379,7 @@ step("Empty days are deleted, like Roam", 2, async () => {
     await new Promise((res) => setTimeout(res, 300));
     const gone = !app.vault.getAbstractFileByPath(path);
     // the same, with no editor showing it: nothing synchronous to judge by, so it is left to onHide
-    const g = await app.vault.create(path, filled);
+    const g = app.vault.getAbstractFileByPath(path) || await app.vault.create(path, filled); // still there if the fast path missed it
     app.workspace.getLeavesOfType("markdown").forEach((l) => { if ((l.view as MarkdownView).file?.path === path) l.detach(); });
     p.todayState = { ...p.todayState, exists: false, untouched: false };
     p.todayGen = p.todaySettled + 1;

@@ -1240,8 +1240,10 @@ class PksHierarchy extends Plugin {
   /** tail of the hide/show queue, see dayOp */
   dayOps: Promise<any> | null = null;
   /** see refreshTodayState */
-  todayState: { iso: string, path: string, filled: string, untouched: boolean } | null = null;
+  todayState: { iso: string, path: string, filled: string, untouched: boolean, exists: boolean } | null = null;
   todayGen = 0;
+  /** the generation todayState was last written by; behind todayGen while a refresh is in flight */
+  todaySettled = 0;
   /** when checkUpdates last asked BRAT (ms) */
   lastUpdateCheck = 0;
   /** live pks-* blocks, see registerBlock */
@@ -1507,7 +1509,10 @@ class PksHierarchy extends Plugin {
     if (existing) return existing;
     const folder = path.split("/").slice(0, -1).join("/");
     if (folder && !this.app.vault.getAbstractFileByPath(folder)) await this.app.vault.createFolder(folder);
-    return this.app.vault.create(path, this.newDayText(iso, await this.templateText(cfg)));
+    const text = this.newDayText(iso, await this.templateText(cfg));
+    const file = await this.app.vault.create(path, text);
+    this.setTodayCreated(iso, path, text);
+    return file;
   }
 
   /* Delete daily notes nobody wrote in (isUntouchedDay), like Roam, which never keeps an empty day.
@@ -1553,7 +1558,16 @@ class PksHierarchy extends Plugin {
     const filled = this.newDayText(iso, await this.templateText(cfg));
     const file = this.fileAt(path);
     const untouched = !!file && isUntouchedDay(await this.app.vault.read(file), filled);
-    if (gen === this.todayGen) this.todayState = { iso, path, filled, untouched };
+    if (gen === this.todayGen) { this.todayState = { iso, path, filled, untouched, exists: !!file }; this.todaySettled = gen; }
+  }
+
+  /* createDaily knows what it just wrote, so it records today's state at once: a hide that comes
+   * before the refresh from the create event lands can still delete the new, untouched note. */
+  setTodayCreated(iso: string, path: string, filled: string) {
+    if (iso !== todayISO()) return;
+    const gen = (this.todayGen = (this.todayGen || 0) + 1);
+    this.todayState = { iso, path, filled, untouched: true, exists: true };
+    this.todaySettled = gen;
   }
 
   onDayFileEvent(f: TAbstractFile) {
@@ -1568,11 +1582,17 @@ class PksHierarchy extends Plugin {
    * the stream is left to onHide. Returns true when it started a delete. */
   hideToday() {
     const s = this.todayState;
-    if (!s || !s.untouched || s.iso !== todayISO()) return false;
+    if (!s || s.iso !== todayISO()) return false;
     const file = this.fileAt(s.path);
     if (!file) return false;
     const ws = this.app.workspace;
     const leaves = ws.getLeavesOfType("markdown").filter((l) => (l.view as MarkdownView).file?.path === s.path);
+    // A note created since the last settled read (another plugin or a URL opened it just now, and
+    // the refresh from its create event hasn't landed) has no state yet: its open editor is all
+    // there is to judge by, so it needs one. Without this, a note opened moments before leaving
+    // was committed as an empty template, and collided with the same day made on another device.
+    const fresh = !s.exists && this.todaySettled !== this.todayGen;
+    if (fresh ? !leaves.length : !s.untouched) return false;
     if (leaves.some((l) => !isUntouchedDay((l.view as MarkdownView).getViewData(), s.filled))) return false;
     if (ws.getLeavesOfType(STREAM_TYPE).some((l) => (l.view as any).days?.get(s.iso)?.editing)) return false;
     this.todayState = { ...s, untouched: false };
