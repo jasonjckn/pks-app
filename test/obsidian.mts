@@ -150,9 +150,9 @@ export async function launch(opts: { pages: string, log?: string, port?: number 
 
   ob.toMobile = async () => {
     await ob.page.setViewportSize({ width: 393, height: 852 });
-    // EXPERIMENT (not for main): run the app at 2026-12-17, the last day every e2e run passed
+    // EXPERIMENT (not for main): control: the same shim at 2026-12-21 01:00 UTC, like the failing runs
     for (const ctx of ob.browser.contexts()) await ctx.addInitScript(() => {
-      const R = Date, off = R.parse("2026-12-17T20:00:00Z") - R.now();
+      const R = Date, off = R.parse("2026-12-21T01:00:00Z") - R.now();
       class D extends R { constructor(...a: any[]) { if (a.length) super(...(a as [])); else super(R.now() + off); } static now() { return R.now() + off; } }
       (window as any).Date = D;
     });
