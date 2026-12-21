@@ -520,22 +520,21 @@ step("Linked references", 4, async () => {
   await shot("16b-backlinks-ideas");
 
   // Roam Backlinks wraps the result list's changed(), a debounce whose cancel() Obsidian calls when it
-  // stops a running backlink search. Opening a page mid-search used to throw "this.changed.cancel is
-  // not a function" in Obsidian's loadFile and leave "Failed to open" (CI, 2026-12-21).
-  const mid = await page.evaluate(async () => {
-    const errs: string[] = [], origErr = console.error;
-    console.error = (...a: any[]) => { errs.push(a.map(String).join(" ")); origErr.apply(console, a); };
-    try {
-      const view: any = app.workspace.getMostRecentLeaf()?.view, bx = view?.backlinks, dom = bx?.backlinkDom;
-      const hooked = !!dom?.__bdHooked;
-      bx.recomputeBacklink(view.file); // start a search, then open another page before it ends
-      const running = !!bx.backlinkQueue?.runnable?.isRunning();
-      await app.workspace.openLinkText("Sam Rivera", "", false).catch((e: any) => errs.push(String(e)));
-      return { hooked, running, errs, active: app.workspace.getActiveFile()?.path };
-    } finally { console.error = origErr; }
+  // stops a running backlink search (opening another page does that: loadFile → recomputeBacklink).
+  // With Roam Backlinks 1.3.1 that threw "this.changed.cancel is not a function" in loadFile and left
+  // "Failed to open" (CI, 2026-12-21). Stopped in the same task the search started in, so it is still
+  // running: opening a page instead awaits a file read, and a small vault's search is done by then.
+  const mid = await page.evaluate(() => {
+    const view: any = app.workspace.getMostRecentLeaf()?.view, bx = view?.backlinks, dom = bx?.backlinkDom;
+    const hooked = !!dom?.__bdHooked;
+    bx.recomputeBacklink(view.file);
+    const running = !!bx.backlinkQueue?.runnable?.isRunning();
+    let threw = "";
+    try { bx.stopBacklinkSearch(); } catch (e: any) { threw = String(e?.message ?? e); }
+    return { hooked, running, threw, loading: dom.el.classList.contains("is-loading") };
   });
   check(mid.hooked && mid.running, `a backlink search hooked by Roam Backlinks is running (${JSON.stringify({ hooked: mid.hooked, running: mid.running })})`);
-  check(mid.active === "Pages/Sam Rivera.md" && !mid.errs.some((e) => /cancel is not a function|Failed to open/.test(e)), `opening a page mid-search opens it, without errors (${JSON.stringify({ active: mid.active, errs: mid.errs.slice(0, 3) })})`);
+  check(mid.threw === "" && !mid.loading, `stopping it mid-search, as opening another page does, doesn't throw (${JSON.stringify({ threw: mid.threw, loading: mid.loading })})`);
 });
 
 step("Synthesis panel", 4, async () => {
