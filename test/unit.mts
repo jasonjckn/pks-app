@@ -14,6 +14,7 @@ import type * as Plugin from "../plugin/src/main.ts";
 import { scanText, pathFindings, scan, mask } from "../scripts/privacy-scan.mts";
 import { denylist } from "../scripts/check-public.mts";
 import { newVault } from "../scripts/new-vault.mts";
+import { sha256 } from "../scripts/plugin-pins.mts";
 import { needsE2e } from "../scripts/e2e-needed.mts";
 import * as rem from "../reminders/reminders.mts";
 import * as media from "../media/media.mts";
@@ -217,12 +218,12 @@ test("privacy scan: this repo is clean", () => {
   assert.deepStrictEqual(scan().map(f => `${f.file}:${f.line} ${f.rule}`), []);
 });
 
-test("new vault: template, today's Home, three plugins", { skip: !fs.existsSync(path.join(root, ".tools/brat/main.js")) && "run scripts/tools.mts first" }, () => {
+test("new vault: template, today's Home, three plugins", { skip: !fs.existsSync(path.join(root, ".tools/obsidian42-brat/main.js")) && "run scripts/tools.mts first" }, () => {
   const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-")), "v");
   newVault(dir, { today: "2027-01-02", sources: {
     "pks-hierarchy": path.join(root, "dist"),
     "roam-backlinks": path.join(root, ".tools/roam-backlinks"),
-    "obsidian42-brat": path.join(root, ".tools/brat"),
+    "obsidian42-brat": path.join(root, ".tools/obsidian42-brat"),
   } });
   assert.match(fs.readFileSync(path.join(dir, "Pages/Home.md"), "utf8"), /^created: 2027-01-02$/m);
   for (const d of ["Daily", "_attachments", "Templates"]) assert.ok(fs.statSync(path.join(dir, d)).isDirectory(), d);
@@ -234,6 +235,8 @@ test("new vault: template, today's Home, three plugins", { skip: !fs.existsSync(
   }
   const brat = JSON.parse(fs.readFileSync(path.join(dir, ".obsidian/plugins/obsidian42-brat/data.json"), "utf8"));
   assert.deepStrictEqual(brat.pluginList, ["jasonjckn/pks-app"]);
+  const pins = JSON.parse(fs.readFileSync(path.join(dir, ".obsidian/plugin-pins.json"), "utf8"));
+  for (const id of enabled) assert.ok(pins[id], `${id} has a pin entry`);
   assert.throws(() => newVault(dir), /not empty/);
 });
 
@@ -329,6 +332,30 @@ test("check-vault allows links to pages not made yet, but not a near-miss of an 
   const r = run();
   assert.notEqual(r.status, 0);
   assert.match(r.stdout + r.stderr, /sam rivera \(link \[\[Sam Rivera\]\] instead\)/);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+test("check-vault: plugins match .obsidian/plugin-pins.json", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
+  fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
+  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  const obs = path.join(tmp, ".obsidian"), dir = path.join(obs, "plugins/made-up");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "main.js"), "module.exports = {};\n");
+  fs.writeFileSync(path.join(dir, "manifest.json"), '{"id":"made-up"}\n');
+  const hash = (f: string) => sha256(path.join(dir, f));
+  const pin = { repo: "https://example.com/made-up", commit: "a".repeat(40), from: "https://example.com/made-up/raw", files: { "main.js": hash("main.js"), "manifest.json": hash("manifest.json") } };
+  fs.writeFileSync(path.join(obs, "community-plugins.json"), JSON.stringify(["made-up", "ours"]));
+  fs.writeFileSync(path.join(obs, "plugin-pins.json"), JSON.stringify({ "made-up": pin, ours: { unpinned: "ours" } }));
+  assert.equal(run().status, 0, "matching files pass");
+  fs.appendFileSync(path.join(dir, "main.js"), "fetch('https://example.com');\n");
+  let r = run();
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout + r.stderr, /made-up: main\.js: sha256 [0-9a-f]{64}, pinned/);
+  fs.writeFileSync(path.join(obs, "plugin-pins.json"), JSON.stringify({ "made-up": { ...pin, commit: "v1.0", files: { ...pin.files, "main.js": hash("main.js") } } }));
+  r = run();
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout + r.stderr, /made-up: commit "v1\.0" is not a full git commit SHA/);
+  assert.match(r.stdout + r.stderr, /ours: enabled, but not in \.obsidian\/plugin-pins\.json/);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 test("check-vault: source page names follow <Author> – <Title> (<date>)", () => {

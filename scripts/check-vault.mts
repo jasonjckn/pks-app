@@ -8,6 +8,8 @@
  *   node scripts/check-vault.mts <vault> [--plugin main.js] [--synthesis-min N] [--synthesis-ignore "Filed by Claude"] [--synthesis-types topic]
  * Frontmatter is read with a real YAML parser (the `yaml` package), so a page whose frontmatter
  * Obsidian can't read (bad YAML, a duplicate key, an unquoted [[link]]) fails instead of passing.
+ * When the vault has `.obsidian/plugin-pins.json` (scripts/plugin-pins.mts), also that every enabled
+ * plugin has an entry there and each pinned plugin's files match their SHA-256.
  * Node's built-in test runner; exit 1 on any failure. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -15,6 +17,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { noteFiles } from "../reminders/reminders.mts";
 import { readNotes, loadCore } from "./plugin-core.mts";
+import { readPins, isPin, pinProblems } from "./plugin-pins.mts";
 import { parseDocument } from "yaml";
 
 /** The part of the plugin's `_core` these tests use (the full types are in pks-app's plugin/src/main.ts). */
@@ -180,6 +183,20 @@ test("vault: source pages are named <Author> – <Title> (<date>) from their aut
     else if (m[1] !== author || m[3] !== date.slice(0, 10)) bad.push(`${p}: name says ${m[1]} / ${m[3]}, frontmatter says author ${author || "(none)"} / date ${date || "(none)"}`);
   }
   assert.deepStrictEqual(bad, []);
+});
+
+/* Plugins we don't own load on the phone and the Mac from the files committed here; their pins say
+ * which files those are, so a changed file (a tapped Update, a tampered copy) fails until audited. */
+const pinsPath = path.join(vault, ".obsidian/plugin-pins.json");
+test("plugins: every enabled plugin is pinned or ours, and pinned files match", { skip: !fs.existsSync(pinsPath) && "no .obsidian/plugin-pins.json" }, () => {
+  const pins = readPins(pinsPath);
+  const enabledPath = path.join(vault, ".obsidian/community-plugins.json");
+  const enabled: string[] = fs.existsSync(enabledPath) ? JSON.parse(fs.readFileSync(enabledPath, "utf8")) : [];
+  const problems = enabled.filter((id) => !pins[id]).map((id) => `${id}: enabled, but not in .obsidian/plugin-pins.json`);
+  for (const [id, pin] of Object.entries(pins)) {
+    if (isPin(pin)) problems.push(...pinProblems(path.join(vault, ".obsidian/plugins", id), pin).map((p) => `${id}: ${p}`));
+  }
+  assert.deepEqual(problems, [], "plugin files that don't match their pins (audit the change, then update the pin):\n" + problems.join("\n"));
 });
 
 /* Syntheses (plugin §7.14) are kept by an agent, so a check, not memory, says when one is due:
