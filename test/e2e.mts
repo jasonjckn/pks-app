@@ -518,6 +518,24 @@ step("Linked references", 4, async () => {
   const it = await bl.innerText();
   check(/build a shed/.test(it) && /keyboard/.test(it), "Ideas lists the ideas bullets from both daily notes");
   await shot("16b-backlinks-ideas");
+
+  // Roam Backlinks wraps the result list's changed(), a debounce whose cancel() Obsidian calls when it
+  // stops a running backlink search. Opening a page mid-search used to throw "this.changed.cancel is
+  // not a function" in Obsidian's loadFile and leave "Failed to open" (CI, 2026-12-21).
+  const mid = await page.evaluate(async () => {
+    const errs: string[] = [], origErr = console.error;
+    console.error = (...a: any[]) => { errs.push(a.map(String).join(" ")); origErr.apply(console, a); };
+    try {
+      const view: any = app.workspace.getMostRecentLeaf()?.view, bx = view?.backlinks, dom = bx?.backlinkDom;
+      const hooked = !!dom?.__bdHooked;
+      bx.recomputeBacklink(view.file); // start a search, then open another page before it ends
+      const running = !!bx.backlinkQueue?.runnable?.isRunning();
+      await app.workspace.openLinkText("Sam Rivera", "", false).catch((e: any) => errs.push(String(e)));
+      return { hooked, running, errs, active: app.workspace.getActiveFile()?.path };
+    } finally { console.error = origErr; }
+  });
+  check(mid.hooked && mid.running, `a backlink search hooked by Roam Backlinks is running (${JSON.stringify({ hooked: mid.hooked, running: mid.running })})`);
+  check(mid.active === "Pages/Sam Rivera.md" && !mid.errs.some((e) => /cancel is not a function|Failed to open/.test(e)), `opening a page mid-search opens it, without errors (${JSON.stringify({ active: mid.active, errs: mid.errs.slice(0, 3) })})`);
 });
 
 step("Synthesis panel", 4, async () => {
