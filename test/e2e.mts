@@ -362,6 +362,40 @@ step("Empty days are deleted, like Roam", 2, async () => {
   }, today);
   check(fast.before && fast.started && fast.gone, `hideToday deletes an untouched today with no await first (${JSON.stringify(fast)})`);
   check(fast.keptTyping, "hideToday keeps today when the open editor has unsaved typing");
+  // today opened moments before leaving (the phone's "open daily note" Shortcut, Obsidian's own
+  // Daily notes plugin): the refresh from its create event hasn't landed when the app is hidden
+  const late = await page.evaluate(async (t) => {
+    const p = app.plugins.plugins["pks-hierarchy"];
+    const path = `Daily/${t}.md`;
+    const old = app.vault.getAbstractFileByPath(path);
+    if (old) await app.vault.delete(old);
+    await p.refreshTodayState(); // settled: no file
+    const filled = p.todayState.filled;
+    const f = await app.vault.create(path, filled); // made by something else, not createDaily
+    await app.workspace.getLeaf(false).openFile(f);
+    p.todayState = { ...p.todayState, exists: false, untouched: false }; // what it still says while
+    p.todayGen = p.todaySettled + 1; //                                     the refresh is in flight
+    const started = p.hideToday();
+    await new Promise((res) => setTimeout(res, 300));
+    const gone = !app.vault.getAbstractFileByPath(path);
+    // the same, with no editor showing it: nothing synchronous to judge by, so it is left to onHide
+    const g = await app.vault.create(path, filled);
+    app.workspace.getLeavesOfType("markdown").forEach((l) => { if ((l.view as MarkdownView).file?.path === path) l.detach(); });
+    p.todayState = { ...p.todayState, exists: false, untouched: false };
+    p.todayGen = p.todaySettled + 1;
+    const leftClosed = !p.hideToday() && !!app.vault.getAbstractFileByPath(path);
+    await app.vault.delete(g);
+    // createDaily records the note it wrote at once, so no refresh is needed before a hide
+    await p.createDaily(t);
+    const s = p.todayState;
+    const recorded = !!s && s.exists && s.untouched && p.todaySettled === p.todayGen;
+    await p.onShow();
+    await p.refreshTodayState();
+    return { started, gone, leftClosed, recorded };
+  }, today);
+  check(late.started && late.gone, `hideToday deletes a today opened just before leaving, before its state is read (${JSON.stringify(late)})`);
+  check(late.leftClosed, "hideToday leaves an unread, unopened today to onHide");
+  check(late.recorded, "createDaily records today's state without waiting for a refresh");
 });
 
 step("Name collisions", 3, async () => {
