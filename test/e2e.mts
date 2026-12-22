@@ -697,6 +697,16 @@ step("Tasks block: edit a task in place", 1, async () => {
   const row = page.locator(".workspace-leaf.mod-active .pks-block .pks-task", { hasText: "e2e plan meals" }).first();
   await row.scrollIntoViewIfNeeded();
   check(await row.count() === 1, "today's Tasks block lists 'e2e plan meals'");
+  // the note's own tasks are already on the page, so the block leaves them out
+  const ownPath = await page.evaluate(() => app.workspace.getActiveFile()?.path);
+  const ownTxt = await read(ownPath);
+  await page.evaluate(async (f) => { await app.vault.process((app.vault.getAbstractFileByPath(f) as any), (t) => t.replace("## Journal\n", "## Journal\n- [ ] e2e own task\n")); }, ownPath);
+  await quiet(1500);
+  check((await read(ownPath)).includes("- [ ] e2e own task") && await page.evaluate((f) => app.metadataCache.getCache(f)?.listItems?.some((li) => li.task === " "), ownPath), "today's note has an open task of its own");
+  check(await page.locator(".workspace-leaf.mod-active .pks-block .pks-task", { hasText: "e2e own task" }).count() === 0, "today's Tasks block doesn't repeat today's own tasks");
+  check(await row.count() === 1, "…and still lists the other day's");
+  await page.evaluate(async ([f, was]) => { await app.vault.process((app.vault.getAbstractFileByPath(f) as any), () => was); }, [ownPath, ownTxt]);
+  await quiet(1500);
   await row.locator(".pks-task-text").click();
   await quiet(600);
   check(await page.evaluate(() => document.activeElement && document.activeElement.matches(".pks-task.is-editing textarea.pks-task-input")), "tapping a task's text opens an in-place editor with focus");

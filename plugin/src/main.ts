@@ -2133,6 +2133,7 @@ class PksHierarchy extends Plugin {
     }
   }
 
+  /* Open tasks of every *other* note: the block's own note already shows its tasks above it. */
   async renderTasks(source, el, ctx) {
     const opts = parseOptions(source);
     const limit = parseInt(opts.limit || "50", 10);
@@ -2140,6 +2141,7 @@ class PksHierarchy extends Plugin {
     const groups: { file: TFile, tasks: { line: number, raw: string, text: string }[] }[] = [];
     let total = 0;
     for (const f of this.notes()) {
+      if (f.path === ctx.sourcePath) continue;
       const cache = this.app.metadataCache.getFileCache(f);
       const open = (cache?.listItems || []).filter((li) => li.task === " ");
       if (!open.length) continue;
@@ -2147,7 +2149,8 @@ class PksHierarchy extends Plugin {
       groups.push({ file: f, tasks: open.map((li) => { const n = li.position.start.line; return { line: n, raw: lines[n] || "", text: taskText(lines[n]) ?? "" }; }) });
       total += open.length;
     }
-    if (!total) { el.createDiv({ cls: "pks-empty", text: "No open tasks." }); return; }
+    el.empty(); // after the awaits: two overlapping redraws must not both append their rows
+    if (!total) { el.createDiv({ cls: "pks-empty", text: "No open tasks in other notes." }); return; }
     groups.sort((a, b) => b.file.stat.mtime - a.file.stat.mtime);
     let shown = 0;
     for (const grp of groups) {

@@ -1,7 +1,7 @@
 {
   "id": "pks-hierarchy",
   "name": "PKS Hierarchy",
-  "version": "0.17.1",
+  "version": "0.17.2",
   "minAppVersion": "1.4.0",
   "description": "Virtual hierarchy from parent: links — Tree sidebar, breadcrumbs, new-child/move commands, new-page wizard, block refs, pks-children / pks-due / pks-tasks blocks, parent: filter for backlinks, a Roam-style daily stream, Shortcuts (starred pages) and All pages.",
   "author": "jasonjckn",
