@@ -78,9 +78,10 @@ function noMarkers(dir: string): void {
 }
 
 type Run = { code: number | null, out: string, err: string, ms: number };
-function sync(f: Fixture, ...args: string[]): Run {
+const sync = (f: Fixture, ...args: string[]): Run => syncAt(f.mac, ...args);
+function syncAt(vault: string, ...args: string[]): Run {
   const t = Date.now();
-  const r = spawnSync(process.execPath, [script, "--vault", f.mac, "--prefix", "mac edits", ...args], { env, encoding: "utf8" });
+  const r = spawnSync(process.execPath, [script, "--vault", vault, "--prefix", "mac edits", ...args], { env, encoding: "utf8" });
   return { code: r.status, out: r.stdout, err: r.stderr, ms: Date.now() - t };
 }
 
@@ -311,6 +312,62 @@ test("a merge in progress: exit 1, nothing changes", () => {
   assert.equal(git(f.mac, "rev-parse", "HEAD"), head);
   assert.equal(git(f.mac, "status", "--porcelain"), "M Pages/Globex.md");
   assert.equal(upLog(f).length, 1);
+});
+
+/* Several computers and a phone on one repo is a promise, not an accident: keep these passing. */
+
+/** The fixture plus a second computer's clone. */
+function twoMacs(seed?: Record<string, string>): Fixture & { mac2: string } {
+  const f = fixture(seed), mac2 = path.join(f.dir, "mac2");
+  git(f.dir, "clone", "-q", f.up, mac2);
+  return { ...f, mac2 };
+}
+/** Every clone is clean, at the upstream's commit, with no merge commit or conflict marker. */
+function converged(f: Fixture & { mac2: string }): void {
+  git(f.other, "pull", "-q", "--rebase");
+  for (const dir of [f.mac, f.mac2, f.other]) {
+    assert.equal(git(dir, "rev-parse", "HEAD"), git(f.up, "rev-parse", "main"), dir);
+    assert.equal(git(dir, "status", "--porcelain"), "", dir);
+    noMarkers(dir);
+  }
+  assert.equal(merges(f.up, "main"), "");
+}
+
+test("two computers and a phone: edits made on all three reach all three", () => {
+  const f = twoMacs();
+  write(f.mac, "Pages/Ideas.md", "one\n");
+  write(f.mac2, "Pages/Sam Rivera.md", "two\n");
+  otherPushes(f, "Pages/Trip.md", "phone\n");
+  for (const dir of [f.mac, f.mac2]) {
+    const r = syncAt(dir, "--leave", "--now", ahead(90));
+    assert.equal(r.code, 0, r.err);
+  }
+  assert.equal(syncAt(f.mac).code, 0);
+  converged(f);
+  for (const page of ["Ideas", "Sam Rivera", "Trip"]) assert.ok(fs.existsSync(path.join(f.mac, `Pages/${page}.md`)), page);
+});
+
+test("two computers start the same union-merged daily note: both lines kept", () => {
+  const f = twoMacs({ ".gitattributes": "Daily/*.md merge=union\n" });
+  write(f.mac, "Daily/2026-01-05.md", "- one\n");
+  write(f.mac2, "Daily/2026-01-05.md", "- two\n");
+  for (const dir of [f.mac, f.mac2]) assert.equal(syncAt(dir, "--leave", "--now", ahead(90)).code, 0);
+  assert.equal(syncAt(f.mac).code, 0);
+  converged(f);
+  assert.deepStrictEqual(read(f.mac, "Daily/2026-01-05.md").trim().split("\n").sort(), ["- one", "- two"]);
+});
+
+test("two computers with a true conflict: the second keeps its text, the first and the phone go on", () => {
+  const f = twoMacs();
+  write(f.mac, "Pages/Globex.md", "one\n");
+  write(f.mac2, "Pages/Globex.md", "two\n");
+  assert.equal(syncAt(f.mac, "--leave", "--now", ahead(90)).code, 0);
+  assert.equal(syncAt(f.mac2, "--leave", "--now", ahead(90)).code, 2);
+  assert.equal(read(f.mac2, "Pages/Globex.md"), "two\n");
+  noMarkers(f.mac2);
+  otherPushes(f, "Pages/Trip.md", "phone\n");
+  assert.equal(syncAt(f.mac).code, 0);
+  assert.equal(git(f.mac, "rev-parse", "HEAD"), git(f.up, "rev-parse", "main"));
 });
 
 test("nothing to do: exit 0, no empty commit", () => {
