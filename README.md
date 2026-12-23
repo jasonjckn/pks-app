@@ -169,7 +169,9 @@ Everything a vault runs is code here, so a vault repo holds only notes and setti
 `sealed/` keeps a vault in step through a repo that holds only encrypted files, so its host can't read the notes,
 their names or the commit messages. Each device has its own readable Git history; what travels is `sealed/`, a folder
 of encrypted Git packs that are only ever added or removed, so carrying it never needs a merge. How it works, and
-what a killed or half-finished run leaves: the top of `sealed/engine.mts`.
+what a killed or half-finished run leaves: the top of `sealed/engine.mts`. The key, the file format and what the
+encryption doesn't protect: [`sealed/ENCRYPTION.md`](sealed/ENCRYPTION.md).
+Turning an existing vault into an encrypted one, step by step: [`sealed/CONVERT.md`](sealed/CONVERT.md).
 
 - **On a computer or in a cloud session**, `sealed/cli.mts`: `init` makes the password and the key file, `sync` runs
   from a timer, `open` unpacks a repo into a readable folder. Options and exit codes are at the top of the file.
