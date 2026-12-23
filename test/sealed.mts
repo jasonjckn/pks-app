@@ -58,6 +58,44 @@ test("only files that aren't ignored are read, the engine's own folders never", 
   assert.deepEqual(await a.make().list(), [".gitignore", "n.md"]);
 });
 
+test("notes are read side by side, and unchanged ones cost git nothing", async () => {
+  const [a] = await devices(false);
+  for (let i = 0; i < 30; i++) put(a.dir, `Pages/${i}.md`, i < 3 ? "" : `note ${i}\n`); // three with the same text: one git object, written once
+  await a.sync();
+  put(a.dir, "Pages/9.md", "edited\n");
+  let now = 0, most = 0, objects = new Set<string>();
+  const slow = (own: Fs["promises"]) => ({
+    readFile: (async (f: string, o?: never) => { most = Math.max(most, ++now); await new Promise((r) => setTimeout(r, 2)); try { return await own.readFile(f, o); } finally { now--; } }) as Fs["promises"]["readFile"],
+    rename: (async (from: string, to: string) => { if (to.includes("/objects/")) objects.add(to); return own.rename(from, to); }) as Fs["promises"]["rename"],
+  });
+  assert.deepEqual((await a.make(slow).status()).changed, ["Pages/9.md"]);
+  assert.ok(most >= 20, `at most ${most} reads at once`);
+  assert.equal(objects.size, 1, "only the edited note is written");
+});
+
+test("the same merge on every device, whatever order the files arrive in", async () => {
+  const all = await devices(true, true, true), sealed = path.join(path.dirname(all[0].dir), "sealed");
+  const without = (...hidden: string[]) => (own: Fs["promises"]) => ({ readdir: (async (d: string, o?: never) => {
+    const names = await own.readdir(d, o);
+    return d === sealed ? (names as unknown as string[]).filter((x) => !hidden.includes(x)) : names;
+  }) as unknown as Fs["promises"]["readdir"] });
+  put(all[0].dir, "n.md", "one\ntwo\n");
+  for (const d of all) await d.sync();
+  const own: string[] = [];
+  for (const [i, d] of all.entries()) { // three edits, none knowing of the others
+    put(d.dir, "n.md", `one\ntwo from ${i}\n`);
+    own.push((await d.make(without(...own)).sync()).sealed!);
+  }
+  // each sees a different one first, so each merges a different pair before it sees the third
+  for (const [i, d] of all.entries()) assert.equal((await d.make(without(own[(i + 2) % 3])).sync()).sealed, null);
+  const heads = [];
+  for (const d of all) { const r = await d.sync(); assert.equal(r.sealed, null); heads.push(r.head); }
+  assert.equal(new Set(heads).size, 1, "three devices, one history");
+  assert.deepEqual((await all[0].sync()).conflicts, [], "conflict copies are reported once");
+  const texts = fs.readdirSync(all[0].dir).filter((f) => f.endsWith(".md")).map((f) => get(all[0].dir, f)).join("");
+  for (const i of [0, 1, 2]) assert.match(texts, new RegExp(`two from ${i}`));
+});
+
 test("names that clash on a Mac get a conflict copy's name, whatever the order", () => {
   const o = (c: string) => c.repeat(40), pairs: [string, string][] = [["foo.md", o("b")], ["Foo.md", o("a")], ["R\u00e9sum\u00e9.md", o("c")], ["Re\u0301sume\u0301.md", o("d")], ["same.md", o("e")], ["Same.md", o("e")], ["x", o("f")], ["X/y.md", o("1")]];
   const { files, renamed } = unclash(new Map(pairs));

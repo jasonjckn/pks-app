@@ -160,7 +160,9 @@ export class SealedRepo {
     if (was && was.size > 10 && disk.size === 0) throw new Error("the folder is empty: refusing to read that as deleting everything");
     const mine = await this.tidy(disk, rep);
     if (was && !same(was, mine)) { st.head = await this.commit(mine, [st.head!], message); await this.save(st); }
-    let target = await this.mergeHeads([...st.heads, ...(st.head ? [st.head] : [])], rep);
+    const merges: Report = { ...rep, conflicts: [] };
+    let target = await this.mergeHeads([...st.heads, ...(st.head ? [st.head] : [])], new Set(st.shared), merges);
+    if (target !== st.head) rep.conflicts.push(...merges.conflicts); // the same merge built again is no news
     if (!was && mine.size) target = await this.adopt(mine, target, message, rep);
     if (target) {
       // HEAD moves only once every file is written: a checkout cut short is just local edits on the old one
@@ -290,13 +292,20 @@ export class SealedRepo {
     const who = { name: "sync", email: "sync@invalid", timestamp: message === null ? Math.max(...times) : Math.floor(this.o.now() / 1000), timezoneOffset: 0 };
     return git.writeCommit({ ...this.g, commit: { tree: await write([...files]), parent, author: who, committer: who, message: message ?? "merge" } });
   }
-  private async mergeHeads(all: string[], rep: Report): Promise<string | null> {
+  private async mergeHeads(all: string[], shared: Set<string>, rep: Report): Promise<string | null> {
     let heads = [...new Set(all)];
     const older = new Set<string>();
     // the usual case, an edit on top of the last sync, without walking the whole history
     for (const h of heads) for (const p of (await this.read(h)).parent) older.add(p);
     heads = heads.filter((h) => !older.has(h));
     if (heads.length < 2) return heads[0] ?? null;
+    // A merge nobody else has gives way to what it merged. Merging on top of it would make the result depend on
+    // the order in which files arrived, and devices would differ until the next edit.
+    const published = async (h: string): Promise<string[]> => {
+      const c = shared.has(h) ? null : await this.read(h);
+      return c?.message.trim() === "merge" ? (await Promise.all(c.parent.map(published))).flat() : [h];
+    };
+    heads = [...new Set((await Promise.all(heads.map(published))).flat())];
     older.clear();
     for (const h of heads) for (const c of await this.walk((await this.read(h)).parent, older)) older.add(c);
     heads = heads.filter((h) => !older.has(h)).sort();
@@ -358,18 +367,28 @@ export class SealedRepo {
   private async exists(file: string): Promise<boolean> { try { await this.p.stat(file); return true; } catch (e) { if (missing(e)) return false; throw e; } }
   /** `was` supplies the executable bits where the file system has none. */
   private async scan(was: Tree | null): Promise<Tree> {
+    type Found = { p: string; oid: string; exec: boolean; changed: Uint8Array | null };
     const out: Tree = new Map(), rules = new IgnoreRules(), { dir, sealed, gitdir, posix } = this.o;
-    const go = async (at: string): Promise<void> => {
+    const read = async (p: string, file: string): Promise<Found> => {
+      const data = await this.p.readFile(file) as Uint8Array, old = was?.get(p), { oid } = await git.hashBlob({ object: data });
+      return { p, oid, exec: posix ? !!((await this.p.stat(file)).mode & 0o100) : isExec(old), changed: old && oidOf(old) === oid ? null : data };
+    };
+    // side by side: on a phone each call into the system takes milliseconds, and a sync reads every note
+    const go = async (at: string): Promise<Found[]> => {
       const own = await this.readOr(path.join(dir, at, ".gitignore"), null);
       if (own) rules.add(at, td.decode(own));
-      for (const e of await this.p.readdir(path.join(dir, at), { withFileTypes: true })) {
+      const entries = await this.p.readdir(path.join(dir, at), { withFileTypes: true });
+      return (await Promise.all(entries.map(async (e) => {
         const p = at + e.name, file = path.join(dir, p);
-        if (SKIP.has(e.name) || file === sealed || file === gitdir || rules.ignored(e.isDirectory() ? `${p}/` : p)) continue;
-        if (e.isDirectory()) await go(`${p}/`);
-        else if (e.isFile()) out.set(p, entry(await git.writeBlob({ ...this.g, blob: await this.p.readFile(file) }), posix ? !!((await this.p.stat(file)).mode & 0o100) : isExec(was?.get(p))));
-      }
+        if (SKIP.has(e.name) || file === sealed || file === gitdir || rules.ignored(e.isDirectory() ? `${p}/` : p)) return [];
+        return e.isDirectory() ? go(`${p}/`) : e.isFile() ? [await read(p, file)] : [];
+      }))).flat();
     };
-    await go("");
+    // one at a time: two notes with the same text are one object, and a rename onto an existing file fails on a phone
+    for (const f of await go("")) {
+      if (f.changed) await git.writeBlob({ ...this.g, blob: f.changed });
+      out.set(f.p, entry(f.oid, f.exec));
+    }
     return out;
   }
   /** Writes what differs, but never over a file changed since the scan. True when everything was written. */
