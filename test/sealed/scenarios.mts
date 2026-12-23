@@ -1,6 +1,6 @@
 /* The sealed-sync scenarios S1-S15: three clients with made-up notes over real folders, a bare git repo for GitHub.
  *   node test/sealed/scenarios.mts [--fs posix|phone] [--test S6] [--seed 3] [--seeds 60] [--control]
- * One process per job. --fs phone: every client's rename fails when the target exists, and has no file modes.
+ * One process per job. --fs phone: every client is the Obsidian plugin's file access over a copy of the iPhone's adapter.
  * --seeds: random runs of S10 (default 4; 60 before a release). --control makes one client lose a synced note
  * behind the bookkeeping's back: every selected job must then fail, or the scenarios prove nothing. */
 import { type Life, Killed, living, newLife } from "./kill.mts"; // first, see world.mts
@@ -9,7 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createKey, POLICY, SealedRepo } from "../../sealed/engine.mts";
-import { bundlesEngine, type Client, type Engine, mkClient, phoneFs, snapshot } from "./world.mts";
+import { bundlesEngine, type Client, type Engine, mkClient, place, snapshot } from "./world.mts";
 
 const SYSTEMS = ["posix", "phone"] as const, STEPS = 200, POINTS = 20, S6_JOBS = 8;
 type System = (typeof SYSTEMS)[number];
@@ -348,7 +348,7 @@ const TESTS: Record<string, Test> = {
     const [A, B] = [box("phone"), box("mac")], sealed = (c: Client) => path.join(c.priv, "sealed");
     const key = await createKey(fs, sealed(A), "pw", 100_000);
     fs.copyFileSync(path.join(sealed(A), "key.json"), path.join(sealed(B), "key.json"));
-    const sync = (c: Client) => new SealedRepo({ fs: system === "posix" ? fs : phoneFs, posix: system === "posix", dir: c.vault, gitdir: path.join(c.priv, "git"), sealed: sealed(c), key, now: () => (w.clock += 60_000), ...POLICY }).sync();
+    const sync = (c: Client) => new SealedRepo({ ...place(system === "posix", c.vault, path.join(c.priv, "git"), sealed(c)), key, now: () => (w.clock += 60_000), ...POLICY }).sync();
     const made = (c: Client) => fs.readdirSync(sealed(c)).filter((n) => n.endsWith(".sgb"));
     const carry = (a: Client, b: Client, n: string, cut = 1) => { const d = fs.readFileSync(path.join(sealed(a), n)); fs.writeFileSync(path.join(sealed(b), n), d.subarray(0, Math.floor(d.length * cut))); };
     let late = 0, half = 0;

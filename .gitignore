@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-sealed/
 .tools/
 test/e2e-out/
 *.AppImage

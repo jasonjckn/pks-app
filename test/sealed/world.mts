@@ -1,10 +1,11 @@
 // The engine under test, carried by plain git. A client is a folder of readable notes plus whatever private state its engine keeps.
-import { step } from "./kill.mts"; // first: it wraps node:fs/promises before the engines load
+import { Killed, step } from "./kill.mts"; // first: it wraps node:fs/promises before the engines load
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { promisify } from "node:util";
-import { createKey, openKey, POLICY, SealedRepo, type Fs, type Report } from "../../sealed/engine.mts";
+import { createKey, openKey, POLICY, SealedRepo, type Options, type Report } from "../../sealed/engine.mts";
+import { vaultFs, type Adapter } from "../../sealed/plugin/vault-fs.mts";
 
 export const PASSWORD = "made-up test password";
 export interface Client { name: string; vault: string; priv: string; posix: boolean }
@@ -29,12 +30,47 @@ export const mkClient = (root: string, name: string, posix = true): Client => {
   return c;
 };
 
-/** The phone's file system as Obsidian offers it: a rename onto an existing file fails, and there are no file modes. */
-export const phoneFs = { promises: { ...fs.promises,
-  async rename(a: string, b: string) { if (fs.existsSync(b)) throw Object.assign(new Error("Destination file already exists!"), { code: "EEXIST" }); await fs.promises.rename(a, b); },
-  async chmod() { throw new Error("no file modes here"); },
-  async stat(p: string) { const s = await fs.promises.stat(p); s.mode &= ~0o111; return s; },
-} } as unknown as Fs;
+/** What normalizePath does in Obsidian. */
+export const normalize = (p: string) => (p.replace(/\/+/g, "/").replace(/^\/|\/$/g, "") || "/").replace(/[\u00a0\u202f]/g, " ").normalize("NFC");
+const REPO = ".obsidian/plugins/sealed-sync/repo";
+/** Obsidian's file adapter on an iPhone, over the folder `vault`; what it does is copied from Obsidian 1.15.1 (see
+ * sealed/plugin/vault-fs.mts). `mounts` puts folders kept elsewhere at a vault path. `shown`: the files Obsidian lists. */
+export function phoneAdapter(vault: string, mounts: Record<string, string> = {}): Adapter & { shown: Set<string>; update(p: string): Promise<void> } {
+  const p = fs.promises, shown = new Set<string>(), hidden = (f: string) => f.split("/").some((s) => s.startsWith("."));
+  const at = (f: string) => { const m = Object.keys(mounts).find((k) => f === k || f.startsWith(`${k}/`)); return m ? path.join(mounts[m], f.slice(m.length)) : path.join(vault, f); };
+  const plain = async <T,>(work: Promise<T>): Promise<T> => { try { return await work; } catch (e) { throw e instanceof Killed ? e : new Error((e as Error).message); } }; // errors carry no code
+  const here = async (f: string) => { try { return await p.stat(at(f)); } catch (e) { if (["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "")) return null; throw e; } };
+  const update = async (f: string) => { if (!hidden(f) && (await here(f))?.isFile()) shown.add(f); else for (const s of [...shown]) if (s === f || s.startsWith(`${f}/`)) shown.delete(s); };
+  return {
+    shown, update,
+    async stat(f) { const s = await here(f); return s && { type: s.isDirectory() ? "folder" : "file", ctime: s.ctimeMs, mtime: s.mtimeMs, size: s.size }; },
+    async list(f) {
+      const all = await plain(p.readdir(at(f), { withFileTypes: true })), names = (dirs: boolean) => all.filter((e) => (dirs ? e.isDirectory() : e.isFile())).map((e) => normalize(`${f}/${e.name}`));
+      return { files: names(false), folders: names(true) };
+    },
+    async readBinary(f) { const b = await plain(p.readFile(at(f))); return b.buffer.slice(b.byteOffset, b.byteOffset + b.length) as ArrayBuffer; },
+    async writeBinary(f, data) { await plain(p.writeFile(at(f), Buffer.from(data))); await update(f); },
+    async append(f) { await update(f); },
+    async mkdir(f) { await plain(p.mkdir(at(f), { recursive: true })); },
+    async remove(f) { await plain(p.unlink(at(f))); await update(f); },
+    async rename(a, b) {
+      if (await here(b)) throw new Error("Destination file already exists!");
+      await plain(p.rename(at(a), at(b)));
+      if (shown.delete(a)) shown.add(b); // followed, even into a hidden folder. A source it doesn't show is not reported
+    },
+    async trashLocal(f) {
+      const to = `.trash/${path.basename(f)}`;
+      await plain(p.mkdir(at(".trash"), { recursive: true }));
+      let n = 1; while (await here(n > 1 ? `${to} ${n}` : to)) n++;
+      await plain(p.rename(at(f), at(n > 1 ? `${to} ${n}` : to))); await update(f);
+    },
+  };
+}
+/** Where a client keeps things, for the engine: a computer's real folders, or the phone's plugin seeing them as one vault. */
+export function place(posix: boolean, dir: string, gitdir: string, sealed: string): Pick<Options, "fs" | "posix" | "dir" | "gitdir" | "sealed"> {
+  if (posix) return { fs, posix, dir, gitdir, sealed };
+  return { fs: vaultFs(phoneAdapter(dir, { [REPO]: gitdir, sealed }), normalize), posix, dir: "/", gitdir: `/${REPO}`, sealed: "/sealed" };
+}
 
 const exec = promisify(execFile);
 // The runner starts every job with an empty HOME, so no personal git config or hooks apply here.
@@ -71,7 +107,7 @@ export async function bundlesEngine(root: string, now: () => number, posix: (nam
       const key = await openKey(fs, sealed(c), password);
       await commitNew(c); step(); // what a killed run left
       await pullNew(c); step();
-      const r: Report = await new SealedRepo({ fs: c.posix ? fs : phoneFs, posix: c.posix, dir: c.vault, gitdir: path.join(c.priv, "git"), sealed: sealed(c), key, now, ...POLICY, compactAfter }).sync();
+      const r: Report = await new SealedRepo({ ...place(c.posix, c.vault, path.join(c.priv, "git"), sealed(c)), key, now, ...POLICY, compactAfter }).sync();
       step();
       await commitNew(c); step();
       for (let i = 0; tip(path.join(outer(c), ".git")) !== tip(bare); i++) {

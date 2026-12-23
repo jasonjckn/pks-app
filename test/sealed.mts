@@ -2,14 +2,17 @@
  * run of the scenarios (test/sealed/scenarios.mts --seeds 60 is the long one).
  *   node --test-reporter=spec test/sealed.mts
  * Made-up notes only. `security` is a stub on PATH, so no test reads or writes the real keychain. */
-import { test, after } from "node:test";
+import { test, after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createKey, IgnoreRules, POLICY, SealedRepo, unclash, type Fs } from "../sealed/engine.mts";
-import { phoneFs } from "./sealed/world.mts";
+import { vaultFs } from "../sealed/plugin/vault-fs.mts";
+import { Scheduler } from "../sealed/plugin/scheduler.mts";
+import { bundleSealed } from "../scripts/build.mts";
+import { normalize, phoneAdapter, place } from "./sealed/world.mts";
 
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pks-sealed-")));
 after(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -25,7 +28,8 @@ async function devices(...posix: boolean[]) {
   return posix.map((p, i) => {
     const dir = path.join(root, `d${i}`), gitdir = path.join(root, `git${i}`);
     fs.mkdirSync(dir);
-    const make = (over: Partial<Fs["promises"]> = {}) => new SealedRepo({ fs: { promises: { ...(p ? fs : phoneFs).promises, ...over } } as Fs, posix: p, dir, gitdir, sealed, key, now: Date.now, ...POLICY });
+    const at = place(p, dir, gitdir, sealed), own = at.fs.promises;
+    const make = (over: (own: Fs["promises"]) => Partial<Fs["promises"]> = () => ({})) => new SealedRepo({ ...at, fs: { promises: { ...own, ...over(own) } } as Fs, key, now: Date.now, ...POLICY });
     return { dir, gitdir, make, sync: (message?: string) => make().sync({ message }) };
   });
 }
@@ -69,11 +73,11 @@ test("clashing names committed on Linux reach a Mac, both of them", async () => 
   // this Mac can't hold both names, so the listing is made to show the second one
   const extra = path.join(linux.gitdir, "extra"), real = fs.promises, to = (f: unknown) => (String(f) === path.join(linux.dir, "foo.md") ? extra : f) as string;
   fs.writeFileSync(extra, "lower\n");
-  await linux.make({
+  await linux.make(() => ({
     readdir: (async (d: string, o: { withFileTypes: true }) => { const e = await real.readdir(d, o); return path.resolve(d) === linux.dir ? [...e, { name: "foo.md", isFile: () => true, isDirectory: () => false }] : e; }) as never,
     readFile: ((f: string, o: never) => real.readFile(to(f), o)) as never, stat: ((f: string) => real.stat(to(f))) as never,
     rename: ((a: string, b: string) => real.rename(to(a), b)) as never,
-  }).sync();
+  })).sync();
   for (let i = 0; i < 2; i++) assert.deepEqual((await mac.sync()).deferred, []);
   assert.deepEqual(fs.readdirSync(mac.dir).filter((f) => f.endsWith(".md")).map((f) => get(mac.dir, f)).sort(), ["lower\n", "upper\n"]);
 });
@@ -110,7 +114,7 @@ test("a state file cut short falls back to the one before", async () => {
 test("killed after a file was read in and before that was saved", async () => {
   const [a, b] = await devices(true, false);
   put(a.dir, "n.md", "1\n"); await a.sync();
-  await assert.rejects(b.make({ writeFile: (async (f: string, d: Uint8Array) => { if (/sealed-\d\.json$/.test(f)) throw new Error("killed"); return fs.promises.writeFile(f, d); }) as never }).sync(), /killed/);
+  await assert.rejects(b.make((own) => ({ writeFile: (async (f: string, d: Uint8Array) => { if (/sealed-\d\.json$/.test(f)) throw new Error("killed"); return own.writeFile(f, d); }) as never })).sync(), /killed/);
   assert.ok(fs.readdirSync(path.join(b.gitdir, "objects/pack")).some((f) => f.endsWith(".idx")));
   await b.sync();
   assert.equal(get(b.dir, "n.md"), "1\n");
@@ -122,10 +126,10 @@ for (const edited of [false, true]) test(`an in-place write cut short is finishe
   put(a.dir, "n.md", long); await a.sync(); await b.sync();
   put(a.dir, "n.md", `${long}\nmore\n`); await a.sync();
   const note = path.join(b.dir, "n.md");
-  await assert.rejects(b.make({ writeFile: (async (f: string, d: Uint8Array) => {
-    if (f !== note) return fs.promises.writeFile(f, d);
-    await fs.promises.writeFile(f, d.subarray(0, 40)); throw new Error("killed");
-  }) as never }).sync(), /killed/);
+  await assert.rejects(b.make((own) => ({ writeFile: (async (f: string, d: Uint8Array) => {
+    if (f !== "/n.md") return own.writeFile(f, d);
+    await own.writeFile(f, d.subarray(0, 40)); throw new Error("killed");
+  }) as never })).sync(), /killed/);
   assert.equal(fs.statSync(note).size, 40);
   if (edited) fs.appendFileSync(note, "typed after the crash");
   await b.sync(); await a.sync();
@@ -133,6 +137,53 @@ for (const edited of [false, true]) test(`an in-place write cut short is finishe
   const copies = fs.readdirSync(b.dir).filter((f) => f.includes("(conflict"));
   assert.equal(copies.length, edited ? 1 : 0);
   if (edited) assert.match(get(b.dir, copies[0]), /typed after the crash/);
+});
+
+// ---- the plugin's parts that need no Obsidian; test/sealed/e2e.mts runs the whole of it
+
+test("plugin: Obsidian learns of a note moved in from a hidden folder, and of one that goes", async () => {
+  const dir = dirOf(), a = phoneAdapter(dir), p = vaultFs(a, normalize).promises;
+  await p.mkdir("/.obsidian/x", { recursive: true }); await p.mkdir("/Pages");
+  await p.writeFile("/.obsidian/x/tmp", Buffer.from("made-up\n")); // a Buffer this small shares its memory with others
+  await p.rename("/.obsidian/x/tmp", "/Pages/a.md");
+  assert.equal(get(dir, "Pages/a.md"), "made-up\n"); assert.deepEqual([...a.shown], ["Pages/a.md"]);
+  await p.rename("/Pages/a.md", "/.trash/1234 a.md");
+  assert.deepEqual([...a.shown], []); assert.equal(get(dir, ".trash/a.md"), "made-up\n");
+});
+
+test("plugin: errors, folders and names are what the engine expects", async () => {
+  const dir = dirOf(), p = vaultFs(phoneAdapter(dir), normalize).promises, enoent = { code: "ENOENT" };
+  for (const f of [p.stat, p.lstat, p.readFile, p.readdir, p.unlink, p.rm] as ((f: string) => Promise<unknown>)[]) await assert.rejects(f("/none"), enoent);
+  await assert.rejects(p.rename("/none", "/b"), enoent); await p.rm("/none", { force: true });
+  put(dir, "d/late.md", "kept\n"); await p.rmdir("/d"); // Obsidian's own rmdir on a phone would delete the note
+  assert.equal(get(dir, ".trash/d/late.md"), "kept\n");
+  put(dir, "a\u00a0b.md", "1\n");
+  assert.deepEqual((await p.readdir("/", { withFileTypes: true })).filter((e) => e.isFile()).map((e) => e.name), ["a b.md"]);
+});
+
+test("plugin: one run at a time, one more for whatever asked meanwhile", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    let runs = 0, finish = () => {};
+    const s = new Scheduler(() => { runs++; return new Promise<void>((done) => { finish = done; }); }, 3000), turn = async () => { for (let i = 0; i < 9; i++) await null; };
+    s.edited(); mock.timers.tick(2000); s.edited(); mock.timers.tick(2999); assert.equal(runs, 0, "3 s from the last edit, not the first");
+    mock.timers.tick(1); assert.equal(runs, 1);
+    let done = false; void s.now().then(() => { done = true; }); void s.now(); s.edited(); mock.timers.tick(3000);
+    assert.equal(runs, 1, "never two at once");
+    finish(); await turn(); assert.equal(runs, 2); assert.ok(!done, "the run it asked for has not finished");
+    finish(); await turn(); assert.equal(runs, 2, "three requests, one run"); assert.ok(done);
+    s.edited(); void s.now(); mock.timers.tick(9000); await turn(); assert.equal(runs, 3, "syncing now covers the waiting edit");
+    s.edited(); s.stop(); finish(); await turn(); mock.timers.tick(9000); await s.now(); assert.equal(runs, 3);
+  } finally { mock.timers.reset(); }
+});
+
+test("plugin: the built file has no way to reach the network or run text as code", async () => {
+  const js = await bundleSealed();
+  assert.doesNotMatch(js, /\brequestUrl\b|XMLHttpRequest|WebSocket|EventSource|sendBeacon|\beval\b|new Function|\bimport\(|importScripts/);
+  assert.deepEqual([...js.matchAll(/require\(("[^"]*")\)/g)].map((m) => m[1]), ['"obsidian"']);
+  // the word is in isomorphic-git's error texts and command names; a call would be `fetch(`
+  assert.doesNotMatch(js, /\bfetch\s*\(/);
+  console.log(js.split("\n").filter((l) => /\bfetch\b/.test(l)).map((l) => `     fetch: ${l.trim().slice(0, 160)}`).join("\n"));
 });
 
 // ---- the command line

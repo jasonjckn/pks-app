@@ -1,10 +1,11 @@
-/* Drive the real Obsidian desktop app (from scripts/tools.mts) under xvfb, through Playwright over
- * CDP, on a throwaway vault. Shared by the e2e tests (test/e2e.mts) and the README screenshots
+/* Drive the real Obsidian desktop app through Playwright over CDP, on a throwaway vault: on Linux the copy from
+ * scripts/tools.mts under xvfb, on a Mac a background copy of the
+ * installed app, when that is the pinned version (macBinary). Shared by the e2e tests (test/e2e.mts) and the README screenshots
  * (scripts/screenshots.mts).
  *   const app = await launch({ pages: "test/e2e-vault" });  ...  await app.stop();
  * The vault is template/ (what every PKS vault starts from) plus the built plugin, Roam Backlinks
  * and the made-up pages in `pages`. No real notes are ever used. */
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -13,7 +14,8 @@ import { chromium, type Browser, type Page } from "playwright-core";
 
 export const ROOT = path.resolve(import.meta.dirname, "..");
 const TOOLS = path.join(ROOT, ".tools");
-export const BIN = path.join(TOOLS, "obsidian-app", "obsidian");
+const MAC = process.platform === "darwin", MAC_APP = "/Applications/Obsidian.app";
+export const BIN = path.join(TOOLS, "obsidian-app", "obsidian"); // Linux
 const DEFAULT_PORT = 9333;
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -27,7 +29,7 @@ export function prepVault(pages: string) {
   fs.mkdirSync(path.join(vault, "Daily"), { recursive: true });
   const cfg = path.join(tmp, "config", "obsidian");
   fs.mkdirSync(cfg, { recursive: true });
-  fs.writeFileSync(path.join(cfg, "obsidian.json"), JSON.stringify({ vaults: { e2e: { path: vault, ts: Date.now(), open: true } } }));
+  fs.writeFileSync(path.join(cfg, "obsidian.json"), JSON.stringify({ updateDisabled: true, vaults: { e2e: { path: vault, ts: Date.now(), open: true } } }));
   return { tmp, vault, configHome: path.join(tmp, "config") };
 }
 
@@ -116,15 +118,43 @@ export type App = {
   stop(): Promise<void>,
 };
 
-/** Start Obsidian on a fresh vault with `pages` copied in; Obsidian's stderr goes to `log`. */
-export async function launch(opts: { pages: string, log?: string, port?: number }): Promise<App> {
+/**
+ * A Mac's copy of the installed Obsidian, for tests that leave its owner alone. Background-only: macOS never gives it the
+ * keyboard focus or a Dock icon. It claims no links or files, and keeps the bundle id, or Obsidian would make this copy
+ * the Mac's handler for obsidian:// links. Made once per version (a copy-on-write clone, signed again for this Mac only).
+ */
+function macBinary(): string {
+  const pinned = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts/versions.json"), "utf8")).obsidian as string;
+  const run = (cmd: string, ...args: string[]) => { const r = spawnSync(cmd, args, { encoding: "utf8" }); if (r.status !== 0) throw new Error(`${cmd} ${args[0]}: ${r.stderr}`); return r.stdout.trim(); };
+  const dir = path.join(TOOLS, `obsidian-mac-${pinned}`), bin = path.join(dir, "Obsidian.app/Contents/MacOS/Obsidian");
+  if (fs.existsSync(bin)) return bin;
+  const have = run("plutil", "-extract", "CFBundleShortVersionString", "raw", path.join(MAC_APP, "Contents/Info.plist"));
+  if (have !== pinned) throw new Error(`${MAC_APP} is ${have}; the tests are pinned to ${pinned} (scripts/versions.json)`);
+  fs.mkdirSync(TOOLS, { recursive: true });
+  const tmp = fs.mkdtempSync(path.join(TOOLS, "obsidian-mac-new-")), app = path.join(tmp, "Obsidian.app"), plist = path.join(app, "Contents/Info.plist");
+  run("cp", "-cR", MAC_APP, app);
+  run("plutil", "-replace", "LSBackgroundOnly", "-bool", "true", plist);
+  for (const key of ["CFBundleURLTypes", "CFBundleDocumentTypes"]) spawnSync("plutil", ["-remove", key, plist]); // may not be there
+  run("codesign", "--force", "--deep", "--sign", "-", app);
+  try { fs.renameSync(tmp, dir); } catch (e) { fs.rmSync(tmp, { recursive: true, force: true }); if (!fs.existsSync(bin)) throw e; } // another shard was first
+  return bin;
+}
+
+/** Start Obsidian on a fresh vault with `pages` copied in; Obsidian's stderr goes to `log`. `prepare` can add to the vault first. */
+export async function launch(opts: { pages: string, log?: string, port?: number, prepare?: (vault: string) => void }): Promise<App> {
   const PORT = opts.port ?? DEFAULT_PORT;
-  if (!fs.existsSync(BIN)) throw new Error("Obsidian not installed — run: .claude/setup.sh");
+  if (!MAC && !fs.existsSync(BIN)) throw new Error("Obsidian not installed — run: .claude/setup.sh");
   if (await waitForCDP(0, PORT).then(() => true, () => false)) throw new Error(`port ${PORT} is already in use — a previous Obsidian is still running`);
   const { vault, configHome } = prepVault(opts.pages);
-  const args = [BIN, "--no-sandbox", "--disable-gpu", `--remote-debugging-port=${PORT}`];
-  const proc: ChildProcess = spawn("xvfb-run", ["-a", "-s", "-screen 0 1280x1000x24", ...args],
-    { env: { ...process.env, XDG_CONFIG_HOME: configHome }, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  opts.prepare?.(vault);
+  const port = `--remote-debugging-port=${PORT}`, home = path.join(configHome, "home");
+  fs.mkdirSync(home);
+  // On a Mac: its own settings folder, and its own HOME, since every Obsidian replaces ~/.obsidian-cli.sock when it starts
+  // and deletes it when it quits. A window behind others would count as hidden, hence the last two switches.
+  const [cmd, args, own]: [string, string[], Record<string, string>] = MAC
+    ? [macBinary(), [`--user-data-dir=${path.join(configHome, "obsidian")}`, "--use-mock-keychain", port, "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding"], { HOME: home }]
+    : ["xvfb-run", ["-a", "-s", "-screen 0 1280x1000x24", BIN, "--no-sandbox", "--disable-gpu", port], { XDG_CONFIG_HOME: configHome }];
+  const proc: ChildProcess = spawn(cmd, args, { env: { ...process.env, ...own }, stdio: ["ignore", "pipe", "pipe"], detached: true });
   if (opts.log) proc.stderr?.on("data", (d) => fs.appendFileSync(opts.log!, d));
   const stop = async () => {
     if (ob.browser) await ob.browser.close().catch(() => {});

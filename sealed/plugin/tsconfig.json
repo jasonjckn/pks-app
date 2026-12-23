@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "noEmit": true,
+    "target": "es2022",
+    "lib": ["es2022", "dom", "dom.iterable"],
+    "module": "nodenext",
+    "types": ["node"],
+    "strict": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "paths": {
+      "obsidian": ["../../node_modules/obsidian/obsidian.d.ts"],
+      "moment": ["../../node_modules/moment/moment.d.ts"]
+    }
+  },
+  "files": ["main.mts", "buffer.mts", "diff3.d.ts"]
+}

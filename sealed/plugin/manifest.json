@@ -1,0 +1,10 @@
+{
+  "id": "sealed-sync",
+  "name": "Sealed Sync",
+  "version": "0.1.0",
+  "minAppVersion": "1.11.4",
+  "description": "Keeps the vault in step with encrypted files in its sealed/ folder, which another app (Working Copy) carries. Makes no network request.",
+  "author": "jasonjckn",
+  "authorUrl": "https://github.com/jasonjckn/pks-app",
+  "isDesktopOnly": false
+}

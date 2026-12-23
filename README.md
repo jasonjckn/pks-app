@@ -90,7 +90,7 @@ once, a minute after start, which a quick visit on a phone never reaches. Nothin
 .claude/setup.sh      # npm packages, pinned tools in .tools/, xvfb, the pre-commit hook
 npm test              # type check, build dist/, unit and property tests, then the sync tests
 npm run coverage      # the same, with a line/branch coverage table
-npm run e2e           # the plugin in the real Obsidian desktop app, under xvfb: 4 apps side by side
+npm run e2e           # the plugins in the real Obsidian desktop app: 5 apps side by side (Linux: under xvfb)
 npm run e2e:serial    # the same checks in one app, in order
 node scripts/screenshots.mts   # the README's screenshots, from a made-up demo vault
 ```
@@ -99,6 +99,8 @@ node scripts/screenshots.mts   # the README's screenshots, from a made-up demo v
   into `dist/main.js`, unminified so errors on a phone point at readable code.
 - Tests are TypeScript run directly by Node 26 (type stripping: erasable syntax only). Node 26 is
   needed for Temporal (reminders); in a cloud session `.claude/setup.sh` puts a pinned one on PATH.
+- On a Mac, e2e uses a background copy of the installed Obsidian, which must be the version in `scripts/versions.json`.
+  It never takes the keyboard focus, and your own Obsidian, its settings and vaults are not touched.
 - e2e steps are in 4 groups, each starting from a fresh vault (`test/e2e.mts` › Sharding);
   `scripts/e2e-parallel.mts` runs one Obsidian per group, so a step may only use what earlier
   steps of its own group made. Waits are `settle()`: until the app is idle, never a fixed sleep.
@@ -161,6 +163,23 @@ Everything a vault runs is code here, so a vault repo holds only notes and setti
   `scripts/synthesis-inputs.mts <vault> <page>` wrote).
 - **`scripts/check-public.mts <vault>`**: the privacy scan on this repo with the vault's page
   names as a denylist; run it before pushing here.
+
+## Encrypted sync
+
+`sealed/` keeps a vault in step through a repo that holds only encrypted files, so its host can't read the notes,
+their names or the commit messages. Each device has its own readable Git history; what travels is `sealed/`, a folder
+of encrypted Git packs that are only ever added or removed, so carrying it never needs a merge. How it works, and
+what a killed or half-finished run leaves: the top of `sealed/engine.mts`.
+
+- **On a computer or in a cloud session**, `sealed/cli.mts`: `init` makes the password and the key file, `sync` runs
+  from a timer, `open` unpacks a repo into a readable folder. Options and exit codes are at the top of the file.
+- **On a phone or tablet**, the Obsidian plugin Sealed Sync (`sealed/plugin/`, built into `dist-sealed/`; no release:
+  copy it into the vault from a chosen commit). It makes no network request: another app, such as Working Copy, carries
+  `sealed/`. On a computer it does nothing.
+- **Tests**: `npm test` runs the rules and a short round of the scenarios (three devices, offline edits, kills at any
+  point); `npm run sealed-scenarios` is the long round, several minutes, to run after any change to the engine or to
+  `sealed/plugin/vault-fs.mts`; `npm run e2e` includes the plugin in the real Obsidian.
+- Losing the password loses the encrypted copy for good. What remains is each device's own readable notes.
 
 ## Release
 
