@@ -18,7 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Page } from "playwright-core";
 import { launch, settle, sleep, ROOT, type App } from "./obsidian.mts";
-import { loadCore } from "../scripts/plugin-core.mts";
+import * as core from "../plugin/src/core.ts";
 import type { MarkdownView, TFile } from "obsidian";
 
 const __dirname = import.meta.dirname;
@@ -542,7 +542,6 @@ step("Synthesis panel", 4, async () => {
   const inputs: string[] = await page.evaluate((js) => { const p = eval(js); return p.linkingNotes(app.vault.getAbstractFileByPath("Pages/Sam Rivera.md")); }, plugin);
   check(inputs.length >= 2, `linkingNotes finds the notes that link to the page (${inputs.join(", ")})`);
   // with each note's fingerprint, as scripts/synthesis-inputs.mts writes them
-  const core = loadCore(ROOT, path.join(ROOT, "dist/main.js"));
   for (let i = 0; i < inputs.length; i++) inputs[i] += "#" + core.synthesisFingerprint((await read(inputs[i])) ?? "", "Sam Rivera");
   await page.evaluate(async (inputs) => {
     const a = app.vault.adapter;

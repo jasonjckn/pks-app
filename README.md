@@ -97,6 +97,9 @@ node scripts/screenshots.mts   # the README's screenshots, from a made-up demo v
 
 - `plugin/src/main.ts` is the plugin: strict TypeScript, bundled by esbuild (`scripts/build.mts`)
   into `dist/main.js`, unminified so errors on a phone point at readable code.
+- `plugin/src/core.ts` holds its rules that need no Obsidian (the hierarchy, tasks and due dates,
+  name clashes, what counts as a note, synthesis fingerprints). The plugin bundles it, and the vault
+  checks and the reminders import the same file, so a vault is judged by one set of rules everywhere.
 - Tests are TypeScript run directly by Node 26 (type stripping: erasable syntax only). Node 26 is
   needed for Temporal (reminders); in a cloud session `.claude/setup.sh` puts a pinned one on PATH.
 - On a Mac, e2e uses a background copy of the installed Obsidian, which must be the version in `scripts/versions.json`.

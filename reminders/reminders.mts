@@ -1,7 +1,7 @@
 /* PKS reminders: push a phone alert (ntfy) for every open task with a due date, and mirror those
  * tasks onto a Google Calendar. A vault runs it through the GitHub Action beside it (action.yml),
  * on a schedule of its own; no Obsidian or Claude session involved. TypeScript that Node (26+)
- * runs directly; no dependencies.
+ * runs directly; no packages to install.
  *
  *   node reminders/reminders.mts [--vault DIR] [--state FILE] [--vault-name NAME] [--time-zone TZ]
  *                                [--test] [--dry-run] [--now ISO]
@@ -26,6 +26,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { isNotePath, NOTE_SKIP_FOLDERS, TASK_RE, taskDue, type TaskDue } from "../plugin/src/core.ts";
 
 /** The vault's name in Obsidian (for obsidian:// links) and the time zone its due times are in; set by --vault-name / --time-zone. */
 export const config = { vaultName: "pks", timeZone: "America/Los_Angeles" };
@@ -33,35 +34,16 @@ const DEFAULT_TIME = "09:00";
 const NTFY_URL = "https://ntfy.sh/";
 const EVENT_MINUTES = 30;
 
-/* ---- parsing ---- */
-export const TASK_RE = /^\s*[-*+]\s+\[(.)\]\s?(.*)$/;
-export const DUE_RE = /(?:^|\s)due:\s*(\d{4}-\d{2}-\d{2})(?:\s+(\d{1,2}):(\d{2}))?(?=\s|$)/i;
-
-/** same shape as the pks-hierarchy plugin's taskDue() */
-export type TaskDue = { date: string, time: string, text: string };
+/* ---- parsing (the rules are the plugin's: plugin/src/core.ts) ---- */
 export type Reminder = TaskDue & { key: string, path: string, line: number };
-
-/** The due date of a task's text, or null. */
-export function parseDue(text: string): TaskDue | null {
-  const m = DUE_RE.exec(text || "");
-  if (!m) return null;
-  const [y, mo, d] = m[1].split("-").map(Number);
-  const dt = new Date(Date.UTC(y, mo - 1, d));
-  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
-  const h = m[2] == null ? 9 : Number(m[2]), mi = m[3] == null ? 0 : Number(m[3]);
-  if (h > 23 || mi > 59) return null;
-  const time = `${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}`;
-  const rest = (text.slice(0, m.index) + " " + text.slice(m.index + m[0].length)).replace(/\s+/g, " ").trim();
-  return { date: m[1], time, text: rest };
-}
 
 /** Open tasks with a due date in one note's text. */
 export function remindersIn(body: string, relPath: string): Reminder[] {
   const out: Reminder[] = [];
   body.split("\n").forEach((line, i) => {
     const t = TASK_RE.exec(line);
-    if (!t || t[1] !== " ") return;
-    const due = parseDue(t[2]);
+    if (!t || t[2] !== " ") return;
+    const due = taskDue(t[3]);
     if (!due) return;
     const key = crypto.createHash("sha1").update(relPath + "\n" + due.text).digest("hex").slice(0, 12);
     out.push({ ...due, key, path: relPath, line: i });
@@ -69,18 +51,15 @@ export function remindersIn(body: string, relPath: string): Reminder[] {
   return out;
 }
 
-/* Same notes as the plugin's isNote: every .md outside Templates/, _attachments/, hidden folders, root CLAUDE.md/README.md. */
-const SKIP_FOLDERS = new Set(["Templates", "_attachments", "node_modules"]);
-const SKIP_ROOT_FILES = new Set(["CLAUDE.md", "README.md"]);
-/** Vault-relative paths with / separators. */
+/** Vault-relative paths, with / separators, of every note (core.ts's isNotePath). */
 export function noteFiles(vault: string): string[] {
   const out: string[] = [];
   const walk = (rel: string) => {
     for (const ent of fs.readdirSync(path.join(vault, rel), { withFileTypes: true })) {
-      if (ent.name.startsWith(".")) continue;
+      if (ent.name.startsWith(".")) continue; // never a note, and .git or .obsidian can be large
       const r = rel ? rel + "/" + ent.name : ent.name;
-      if (ent.isDirectory()) { if (!(rel === "" && SKIP_FOLDERS.has(ent.name))) walk(r); }
-      else if (ent.name.endsWith(".md") && !(rel === "" && SKIP_ROOT_FILES.has(ent.name))) out.push(r);
+      if (ent.isDirectory()) { if (!(rel === "" && NOTE_SKIP_FOLDERS.includes(ent.name))) walk(r); }
+      else if (isNotePath(r)) out.push(r);
     }
   };
   walk("");

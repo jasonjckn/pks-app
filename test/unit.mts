@@ -1,16 +1,16 @@
-/* Unit tests for the plugin's pure helpers (`_core`), run against the built main.js, so they test
- * what the phone runs. Runs the type check first, then builds:
+/* Unit tests for the plugin's pure helpers (plugin/src/core.ts) and the scripts. Runs the type
+ * check first, then builds:
  *   node test/unit.mts
  * TypeScript that Node runs directly (it strips the types; no build step for the tests themselves).
  * New tests: add a named `test(...)` using node:assert. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import Module, { createRequire } from "node:module";
+import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
-import type * as Plugin from "../plugin/src/main.ts";
+import * as core from "../plugin/src/core.ts";
 import { scanText, pathFindings, scan, mask } from "../scripts/privacy-scan.mts";
 import { denylist } from "../scripts/check-public.mts";
 import { newVault } from "../scripts/new-vault.mts";
@@ -19,7 +19,6 @@ import { needsE2e } from "../scripts/e2e-needed.mts";
 import * as rem from "../reminders/reminders.mts";
 import * as media from "../media/media.mts";
 
-type Core = typeof Plugin._core;
 
 const root = path.resolve(import.meta.dirname, "..");
 const require = createRequire(import.meta.url);
@@ -35,17 +34,6 @@ for (const step of ["scripts/typecheck.mts", "scripts/build.mts"]) { // a type e
   const r = spawnSync(process.execPath, [path.join(root, step)], { stdio: "inherit" });
   if (r.status !== 0) process.exit(1);
 }
-
-// main.js requires "obsidian", which only exists inside the app: stub what it touches at load time.
-const M: any = Module;
-const origLoad = M._load;
-class Base {}
-M._load = function (req: string, ...rest: any[]) {
-  if (req === "obsidian") return { Plugin: Base, ItemView: Base, Menu: Base, Modal: Base, FuzzySuggestModal: Base, Notice: Base, MarkdownView: Base, MarkdownRenderer: Base, MarkdownRenderChild: Base, Component: Base, TFile: Base, Platform: {}, moment: () => null, setIcon(){} };
-  return origLoad.call(this, req, ...rest);
-};
-/* the built plugin's pure helpers, typed by the source */
-const core: Core = require(path.join(root, "dist/main.js"))._core;
 
 test("parseLinkValues", () => {
   assert.deepStrictEqual(core.parseLinkValues('[[Finance]]'), ["Finance"]);
@@ -241,13 +229,15 @@ test("new vault: template, today's Home, three plugins", { skip: !fs.existsSync(
 });
 
 /* ---- reminders (reminders/reminders.mts, run by a vault through reminders/action.yml) ---- */
-test("reminders: due syntax, 9 AM default, invalid dates, same parse as the plugin", () => {
-  assert.deepStrictEqual(rem.parseDue("Call the bank due: 2026-12-19"), { date: "2026-12-19", time: "09:00", text: "Call the bank" });
-  assert.deepStrictEqual(rem.parseDue("due: 2027-01-15 14:30 check [[X]]"), { date: "2027-01-15", time: "14:30", text: "check [[X]]" });
-  assert.deepStrictEqual(rem.parseDue("pay Due:2026-12-19 7:05"), { date: "2026-12-19", time: "07:05", text: "pay" });
-  for (const bad of ["no date", "due: 2026-02-31", "due: 2026-12-19 25:00", "overdue: 2026-12-19", "due: 2026-12-1"]) assert.equal(rem.parseDue(bad), null, bad);
-  for (const t of ["Call due: 2026-12-19", "x due: 2027-01-15 14:30 y", "due: 2026-02-31", "overdue: 2026-12-19", "a due:2026-12-19 7:05"])
-    assert.deepStrictEqual(core.taskDue(t), rem.parseDue(t), t);
+test("due syntax: 9 AM default, invalid dates", () => {
+  assert.deepStrictEqual(core.taskDue("Call the bank due: 2026-12-19"), { date: "2026-12-19", time: "09:00", text: "Call the bank" });
+  assert.deepStrictEqual(core.taskDue("due: 2027-01-15 14:30 check [[X]]"), { date: "2027-01-15", time: "14:30", text: "check [[X]]" });
+  assert.deepStrictEqual(core.taskDue("pay Due:2026-12-19 7:05"), { date: "2026-12-19", time: "07:05", text: "pay" });
+  for (const bad of ["no date", "due: 2026-02-31", "due: 0026-12-19", "due: 2026-12-19 25:00", "overdue: 2026-12-19", "due: 2026-12-1"]) assert.equal(core.taskDue(bad), null, bad);
+});
+test("what counts as a note: one rule for the plugin, the checks and the reminders", () => {
+  for (const p of ["Pages/Globex.md", "Daily/2026-01-01.md", "Home.md", "Pages/sub/Deep.md", "Notes/Templates/x.md"]) assert.equal(core.isNotePath(p), true, p);
+  for (const p of ["CLAUDE.md", "README.md", "Templates/Page.md", "_attachments/a.md", "node_modules/x/readme.md", ".trash/Old.md", ".synthesis/Globex.md", "Pages/.hidden/x.md", "Pages/scan.pdf"]) assert.equal(core.isNotePath(p), false, p);
 });
 test("reminders: only open tasks; stable keys; hidden folders and templates skipped", () => {
   const body = "- [ ] A due: 2026-12-19\n- [x] B due: 2026-12-19\n\t* [ ] C due: 2026-12-20 08:00\n- D due: 2026-12-19\n- [ ] E";
@@ -318,13 +308,13 @@ test("reminders: the Action alerts on failure, keeps state off main, passes the 
   assert.match(act, /reminders\.mts" --state [^\n]*--vault-name "\$\{\{ inputs\.vault-name \}\}" --time-zone "\$\{\{ inputs\.time-zone \}\}"/);
 });
 test("check-vault passes on the e2e vault", () => {
-  const r = spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), path.join(root, "test/e2e-vault"), "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  const r = spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), path.join(root, "test/e2e-vault")], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
 });
 test("check-vault allows links to pages not made yet, but not a near-miss of an existing page", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
   fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
-  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp], { encoding: "utf8" });
   const page = path.join(tmp, "Pages/Ideas.md");
   fs.appendFileSync(page, "\n- [[An idea with no page yet]]\n");
   assert.equal(run().status, 0, "a link-only idea passes");
@@ -337,7 +327,7 @@ test("check-vault allows links to pages not made yet, but not a near-miss of an 
 test("check-vault: plugins match .obsidian/plugin-pins.json", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
   fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
-  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp], { encoding: "utf8" });
   const obs = path.join(tmp, ".obsidian"), dir = path.join(obs, "plugins/made-up");
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "main.js"), "module.exports = {};\n");
@@ -364,7 +354,7 @@ test("check-vault: plugins match .obsidian/plugin-pins.json", () => {
 test("check-vault: every enabled plugin is committed and runs on mobile", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
   fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
-  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp], { encoding: "utf8" });
   const plugin = (id: string, manifest: object, js: string) => {
     fs.mkdirSync(path.join(tmp, ".obsidian/plugins", id), { recursive: true });
     fs.writeFileSync(path.join(tmp, ".obsidian/plugins", id, "manifest.json"), JSON.stringify({ id, ...manifest }));
@@ -389,7 +379,7 @@ test("check-vault: every enabled plugin is committed and runs on mobile", () => 
 test("check-vault: source page names follow <Author> – <Title> (<date>)", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
   fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
-  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp], { encoding: "utf8" });
   const src = (name: string, author: string, date: string) => fs.writeFileSync(path.join(tmp, `Pages/${name}.md`), `---\ntype: source\nparent: "[[Home]]"\ncreated: 2026-01-05\nauthor: ${author}\ndate: ${date}\n---\n`);
   src("Sam Rivera – Bike advice (2026-01-04)", '"[[Sam Rivera]]"', "2026-01-04T09:31:00-08:00");
   assert.equal(run().status, 0, "a well-named source passes");
@@ -406,7 +396,7 @@ test("check-vault: source page names follow <Author> – <Title> (<date>)", () =
 test("check-vault: frontmatter must be YAML that Obsidian reads", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
   fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
-  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp], { encoding: "utf8" });
   const page = (fm: string) => fs.writeFileSync(path.join(tmp, "Pages/Initech.md"), `---\n${fm}\n---\n- memo\n`);
   page('type: company\nparent:\n  - "[[Companies]]"\naliases: [Initech Corp]');
   assert.equal(run().status, 0, "a block list and a flow list both read");
@@ -485,9 +475,8 @@ test("synthesis: a page linked from enough notes needs one; out-of-date ones are
 test("check-vault: enforces syntheses only in a vault with a .synthesis folder; synthesis-inputs writes them current", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
   fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
-  const plug = ["--plugin", path.join(root, "dist/main.js")];
-  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, ...plug], { encoding: "utf8" });
-  const inputs = () => spawnSync(process.execPath, [path.join(root, "scripts/synthesis-inputs.mts"), tmp, "Globex", ...plug], { encoding: "utf8" }).stdout;
+  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp], { encoding: "utf8" });
+  const inputs = () => spawnSync(process.execPath, [path.join(root, "scripts/synthesis-inputs.mts"), tmp, "Globex"], { encoding: "utf8" }).stdout;
   fs.appendFileSync(path.join(tmp, "Pages/Ideas.md"), "\n- [[Globex]] could sponsor\n");
   fs.appendFileSync(path.join(tmp, "Pages/Finance.md"), "\n- [[Globex]] invoice\n");
   assert.equal(run().status, 0, "no .synthesis folder: not checked");
@@ -512,13 +501,13 @@ test("check-vault: a topic page needs a synthesis from its first linking note", 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
   fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
   fs.mkdirSync(path.join(tmp, ".synthesis"));
-  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp], { encoding: "utf8" });
   fs.writeFileSync(path.join(tmp, "Pages/Composting.md"), '---\ntype: topic\nparent: "[[Home]]"\ncreated: 2026-01-05\n---\n');
   assert.equal(run().status, 0, "no note links to it yet");
   fs.appendFileSync(path.join(tmp, "Pages/Ideas.md"), "\n- [[Composting]] in the yard\n");
   const r = run();
   assert.match(r.stdout + r.stderr, /Composting: a topic page notes link to, with no synthesis/);
-  const block = spawnSync(process.execPath, [path.join(root, "scripts/synthesis-inputs.mts"), tmp, "Composting", "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" }).stdout;
+  const block = spawnSync(process.execPath, [path.join(root, "scripts/synthesis-inputs.mts"), tmp, "Composting"], { encoding: "utf8" }).stdout;
   fs.writeFileSync(path.join(tmp, ".synthesis/Composting.md"), `---\nupdated: 2026-01-05\n${block}---\nSummary.\n`);
   assert.equal(run().status, 0, "with its synthesis");
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -527,7 +516,7 @@ test("check-vault: a topic page needs a synthesis from its first linking note", 
 test("check-vault: the synthesis index lists every page once, with a summary", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-"));
   fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
-  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp], { encoding: "utf8" });
   const names = fs.readdirSync(path.join(tmp, "Pages")).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3));
   const write = (lines: string[]) => fs.writeFileSync(path.join(tmp, ".synthesis/_index.md"), `# Index\n\n## All\n${lines.join("\n")}\n`);
   fs.mkdirSync(path.join(tmp, ".synthesis"));
@@ -591,7 +580,7 @@ test("synthesisDrift lists notes added and removed since", () => {
 
 test("CI skips e2e only when nothing e2e loads changed", () => {
   assert.equal(needsE2e(["README.md", "scripts/check-vault.mts", "media/media.mts", "test/unit.mts", "reminders/action.yml", ""]), false);
-  for (const f of ["plugin/src/main.ts", "manifest.json", "test/e2e.mts", "test/obsidian.mts", "scripts/plugin-core.mts", "reminders/reminders.mts", "template/Templates/Daily.md", "test/e2e-vault/Pages/Globex.md", "package-lock.json", "scripts/versions.json", ".github/workflows/ci.yml", "scripts/something-new.mts"])
+  for (const f of ["plugin/src/main.ts", "manifest.json", "test/e2e.mts", "test/obsidian.mts", "plugin/src/core.ts", "reminders/reminders.mts", "template/Templates/Daily.md", "test/e2e-vault/Pages/Globex.md", "package-lock.json", "scripts/versions.json", ".github/workflows/ci.yml", "scripts/something-new.mts"])
     assert.equal(needsE2e(["README.md", f]), true, f);
 });
 
