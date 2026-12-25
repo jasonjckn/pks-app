@@ -9,12 +9,14 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { Page } from "playwright-core";
 import { createKey, POLICY, SealedRepo } from "../../sealed/engine.mts";
 import { launch, ROOT, sleep, type App } from "../obsidian.mts";
 
 const PW = "made-up-test-password", SECRET = "sealed-sync-password", ID = "sealed-sync";
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pks-sealed-e2e-")));
 const mac = path.join(tmp, "vault"), macSealed = path.join(tmp, "sealed");
+const OUT = path.join(ROOT, "test/e2e-out/sealed"); // CI uploads test/e2e-out when a run fails
 let ob: App, vault = "", macKey: CryptoKey;
 const put = (dir: string, p: string, text: string) => { const f = path.join(dir, p); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
 const get = (dir: string, p: string) => { try { return fs.readFileSync(path.join(dir, p), "utf8"); } catch { return null; } };
@@ -47,6 +49,15 @@ async function enterPassword(text: string): Promise<void> {
 }
 /** What iOS does on the way to the home screen. The app is not really hidden, so say so and tell it. */
 const hide = (hidden: boolean) => ob.page.evaluate((h) => { Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (h ? "hidden" : "visible") }); document.dispatchEvent(new Event("visibilitychange")); }, hidden);
+/** Reports what happens to the window. The tests share it, so when it reloads or dies unasked they all fail, for no reason they can name. */
+function watch(p: Page): void {
+  const say = (what: string) => console.log(`     ${new Date().toISOString()} window: ${what}`);
+  p.on("crash", () => say("crashed"));
+  p.on("close", () => say("closed"));
+  p.on("framenavigated", (f) => { if (f === p.mainFrame()) say(`loaded ${f.url()}`); });
+  p.on("pageerror", (e) => say(`error: ${e.stack ?? e}`));
+  p.on("console", (m) => { if (m.type() === "error") say(`console error: ${m.text()}`); });
+}
 /** Waits out the timers our own last writes started. */
 const calm = () => sleep(4000);
 
@@ -56,11 +67,14 @@ before(async () => {
   const ignored = ".obsidian/workspace*.json\n";
   put(mac, ".gitignore", ignored); put(mac, "Pages/From Mac.md", "# From Mac\n\nfirst\n\nmiddle\n\nlast\n"); put(mac, "Daily/2026-03-01.md", "- from the Mac\n");
   await macSync();
-  ob = await launch({ pages: path.join(ROOT, "test/e2e-vault"), port: Number(process.env.E2E_PORT) || undefined, prepare: (v) => {
+  fs.rmSync(OUT, { recursive: true, force: true }); fs.mkdirSync(OUT, { recursive: true });
+  ob = await launch({ pages: path.join(ROOT, "test/e2e-vault"), log: path.join(OUT, "obsidian.log"), port: Number(process.env.E2E_PORT) || undefined, prepare: (v) => {
     vault = v; put(v, ".gitignore", ignored);
     fs.cpSync(path.join(ROOT, "dist-sealed"), path.join(v, `.obsidian/plugins/${ID}`), { recursive: true });
     fs.mkdirSync(path.join(v, "sealed")); toPhone();
   } });
+  for (const c of ob.browser.contexts()) { c.pages().forEach(watch); c.on("page", watch); }
+  ob.browser.on("disconnected", () => console.log(`     ${new Date().toISOString()} Obsidian: disconnected`));
   await ob.page.evaluate(([id, s, pw]) => { app.secretStorage.setSecret(s, pw); return app.plugins.enablePluginAndSave(id); }, [ID, SECRET, PW]);
 });
 after(async () => { await ob?.stop(); fs.rmSync(tmp, { recursive: true, force: true }); });
