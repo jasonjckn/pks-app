@@ -169,9 +169,16 @@ export async function launch(opts: { pages: string, log?: string, port?: number,
   ob.page = await appPage(ob.browser);
   await waitReady(ob.page);
 
-  // trust the vault's community plugins (first-open dialog), then make sure ours is on
+  // Trust the vault's community plugins (first-open dialog), then make sure ours is on. Once trusted, Obsidian loads
+  // the plugins and then opens its settings, in a window of their own. While that window opens the app stands still
+  // inside window.open, and a call that reaches it then is run there and its answer thrown away ("Resulting promise
+  // was garbage collected"). So nothing is asked of the app until that window is there.
   const trust = ob.page.getByText(/trust author/i).first();
-  if (await trust.isVisible().catch(() => false)) await trust.click();
+  if (await trust.isVisible().catch(() => false)) {
+    const settings = ob.page.context().waitForEvent("page", { timeout: 30000 }).then(() => true, () => false);
+    await trust.click();
+    if (!await settings) throw new Error("Obsidian did not open its settings after the vault was trusted");
+  }
   await ob.page.evaluate(async () => {
     if (!app.plugins.isEnabled()) await app.plugins.setEnable(true);
     if (!app.plugins.enabledPlugins.has("pks-hierarchy")) await app.plugins.enablePluginAndSave("pks-hierarchy");

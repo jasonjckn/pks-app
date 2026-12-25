@@ -77,9 +77,7 @@ before(async () => {
   ob.browser.on("disconnected", () => console.log(`     ${new Date().toISOString()} Obsidian: disconnected`));
   await ob.page.evaluate(([id, s, pw]) => { app.secretStorage.setSecret(s, pw); return app.plugins.enablePluginAndSave(id); }, [ID, SECRET, PW]);
   // Obsidian saves the list of enabled plugins a moment later; a reload before that (toMobile) comes back without this one.
-  // In CI the first call after enabling has also died with "promise was garbage collected", so a failed look means look again.
-  await until("Sealed Sync is on, and saved as on", async () => get(vault, ".obsidian/community-plugins.json")?.includes(`"${ID}"`)
-    && await ob.page.evaluate((id) => !!app.plugins.plugins[id], ID).catch((e) => { console.log(`     looking again: ${e}`); return false; }));
+  await until("Sealed Sync is saved as on", () => get(vault, ".obsidian/community-plugins.json")?.includes(`"${ID}"`));
 });
 after(async () => { await ob?.stop(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
