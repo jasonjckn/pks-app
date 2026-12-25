@@ -10,7 +10,7 @@ import fs from "node:fs";
 
 /** Files e2e never loads: test/e2e.mts imports obsidian.mts and plugin-core.mts (which imports
  * reminders/reminders.mts), and the build reads plugin/; nothing here is on that path. */
-const SKIP = /^([^/]+\.md|LICENSE|docs\/.*|media\/.*|sync\/.*|reminders\/action\.yml|test\/unit\.mts|test\/sync\.mts|\.githooks\/.*|\.claude\/.*|\.gitignore|scripts\/(check-public|check-vault|new-vault|pre-commit|privacy-scan|release-notes|screenshots|setup|synthesis-inputs|typecheck|e2e-needed)\.mts)$/;
+const SKIP = /^([^/]+\.md|LICENSE|docs\/.*|media\/.*|reminders\/action\.yml|test\/unit\.mts|\.githooks\/.*|\.claude\/.*|\.gitignore|scripts\/(check-public|check-vault|new-vault|pre-commit|privacy-scan|release-notes|screenshots|setup|synthesis-inputs|typecheck|e2e-needed)\.mts)$/;
 
 /** Whether any of `files` (paths from the repo root) can change what e2e does. */
 export function needsE2e(files: string[]): boolean {

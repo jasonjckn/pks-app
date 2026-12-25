@@ -590,7 +590,7 @@ test("synthesisDrift lists notes added and removed since", () => {
 });
 
 test("CI skips e2e only when nothing e2e loads changed", () => {
-  assert.equal(needsE2e(["README.md", "scripts/check-vault.mts", "media/media.mts", "test/unit.mts", "reminders/action.yml", "sync/sync.mts", "test/sync.mts", ""]), false);
+  assert.equal(needsE2e(["README.md", "scripts/check-vault.mts", "media/media.mts", "test/unit.mts", "reminders/action.yml", ""]), false);
   for (const f of ["plugin/src/main.ts", "manifest.json", "test/e2e.mts", "test/obsidian.mts", "scripts/plugin-core.mts", "reminders/reminders.mts", "template/Templates/Daily.md", "test/e2e-vault/Pages/Globex.md", "package-lock.json", "scripts/versions.json", ".github/workflows/ci.yml", "scripts/something-new.mts"])
     assert.equal(needsE2e(["README.md", f]), true, f);
 });

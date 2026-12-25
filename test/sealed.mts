@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createKey, IgnoreRules, POLICY, SealedRepo, unclash, type Fs } from "../sealed/engine.mts";
+import { newestChange, parseArgs } from "../sealed/cli.mts";
 import { vaultFs } from "../sealed/plugin/vault-fs.mts";
 import { Scheduler } from "../sealed/plugin/scheduler.mts";
 import { bundleSealed } from "../scripts/build.mts";
@@ -288,6 +289,23 @@ test("open, edit on both sides, sync", async () => {
   assert.ok(fs.statSync(path.join(a, "Pages/Globex.md")).mode & 0o100);
   const all = spawnSync("sh", ["-c", "git log --all --format=fuller; git ls-tree -r main --name-only; git cat-file --batch-all-objects --batch"], { cwd: up, env, encoding: "latin1", maxBuffer: 1 << 28 }).stdout;
   assert.ok(all.length > 500 && !/Rivera|Globex|from b|Pages/.test(all));
+});
+
+test("arguments, and a change's time is when it happened, not the file's mtime", () => {
+  assert.deepStrictEqual(parseArgs(["--vault", "v"]), { vault: "v", leave: false, settle: 3, quiet: 60, commitAfter: 600, timeout: 20, now: null });
+  assert.equal(parseArgs(["--vault", "v", "--settle", "0.3", "--leave"]).settle, 0.3);
+  assert.throws(() => parseArgs(["--vault", "v", "--quiet", "x"]));
+  assert.throws(() => parseArgs(["--vault", "v", "--prefix", "p"]), /unknown argument/);
+  assert.throws(() => parseArgs([]));
+  const dir = dirOf(), started = Date.now() - 2000, old = new Date(Date.now() - 3600_000);
+  put(dir, "Pages/Ideas.md", "Ideas\n"); put(dir, "Pages/Globex.md", "Globex\n");
+  fs.utimesSync(path.join(dir, "Pages/Ideas.md"), old, old); // as `cp -p` or an unzip leaves it
+  assert.ok(newestChange(dir, ["Pages/Ideas.md"]) >= started, "a copied-in file with an old mtime");
+  fs.renameSync(path.join(dir, "Pages/Ideas.md"), path.join(dir, "Pages/Ideas (old).md"));
+  assert.ok(newestChange(dir, ["Pages/Ideas (old).md"]) >= started, "a rename keeps the mtime");
+  fs.rmSync(path.join(dir, "Pages/Globex.md"));
+  assert.ok(newestChange(dir, ["Pages/Globex.md"]) >= started, "a file that is gone: its folder's time");
+  assert.equal(newestChange(dir, []), -Infinity);
 });
 
 test("timer: waits on a recent edit, commits an old one; leave with nothing to send stays offline", async () => {
