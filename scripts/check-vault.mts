@@ -5,6 +5,7 @@
  * When the vault has a `.synthesis/` folder, also that every page `--synthesis-min` notes (default 2)
  * link to has a synthesis there, as does every `--synthesis-types` page (default `topic`) that any note
  * links to, and that each is current (same notes, same linking bullets).
+ * When it has a `.synthesis/_index.md` (a catalog an agent reads first), also that it lists every page once.
  *   node scripts/check-vault.mts <vault> [--plugin main.js] [--synthesis-min N] [--synthesis-ignore "Filed by Claude"] [--synthesis-types topic]
  * Frontmatter is read with a real YAML parser (the `yaml` package), so a page whose frontmatter
  * Obsidian can't read (bad YAML, a duplicate key, an unquoted [[link]]) fails instead of passing.
@@ -223,6 +224,21 @@ test("vault: topic pages that notes link to have a synthesis", { skip: !fs.exist
   const missing = readPages().filter(p => types.includes(p.type) && (idx.get(p.name)?.counted || 0) > 0 && !fs.existsSync(path.join(synthDir, p.name + ".md")))
     .map(p => `${p.name}: a ${p.type} page notes link to, with no synthesis`);
   assert.deepStrictEqual(missing, []);
+});
+
+/* The index is read to find pages, so a page it leaves out is one a question can miss. A line is
+ * `- [[Page]] · what it is`; which heading it sits under is up to the vault. */
+const indexPath = path.join(synthDir, "_index.md");
+test("vault: .synthesis/_index.md lists every page once, with a summary", { skip: !fs.existsSync(indexPath) && "no .synthesis/_index.md" }, () => {
+  const lines = [...fs.readFileSync(indexPath, "utf8").matchAll(/^\s*- \[\[([^\]|#]+)\]\](.*)$/gm)].map((m) => ({ name: m[1].trim(), rest: m[2] }));
+  const count = new Map<string, number>();
+  for (const l of lines) count.set(l.name, (count.get(l.name) ?? 0) + 1);
+  assert.deepStrictEqual([
+    ...[...byName.keys()].filter((n) => !count.has(n)).map((n) => `${n}: not in the index; add its line`),
+    ...[...count].filter(([n]) => !byName.has(n)).map(([n]) => `${n}: in the index, but no such page`),
+    ...[...count].filter(([, c]) => c > 1).map(([n, c]) => `${n}: in the index ${c} times`),
+    ...lines.filter((l) => !/^ · \S/.test(l.rest)).map((l) => `${l.name}: no " · summary" on its line`),
+  ], []);
 });
 
 // Phone and Mac load the same committed plugins and settings, so a plugin that can't run on mobile
