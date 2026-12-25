@@ -8,7 +8,6 @@
     "moduleResolution": "bundler",
     "types": [],
     "strict": true,
-    "noImplicitAny": false,
     "skipLibCheck": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,

@@ -17,7 +17,7 @@
  * New code goes in the matching section; a new feature that fits none gets its own § here.
  */
 import { App, Platform, Plugin, ItemView, Menu, Modal, FuzzySuggestModal, Notice, MarkdownView, MarkdownRenderer, MarkdownRenderChild, Component, TFile, setIcon, getLinkpath, prepareFuzzySearch, renderMatches, moment as obsidianMoment } from "obsidian";
-import type { WorkspaceLeaf, TAbstractFile, MarkdownPostProcessorContext } from "obsidian";
+import type { WorkspaceLeaf, TAbstractFile, MarkdownPostProcessorContext, Editor, MarkdownFileInfo, ViewStateResult } from "obsidian";
 /* obsidian.d.ts types `moment` as the module namespace, which TypeScript won't let you call; it is the moment() function. */
 const moment = obsidianMoment as unknown as typeof import("moment");
 
@@ -56,6 +56,8 @@ const sleep = (ms: number) => new Promise<void>((done) => window.setTimeout(done
 /* ==================== §3 Modals ==================== */
 /** a picker row; `file` is the value picked (a page path, or a type name in the wizard) */
 type PickItem = { label: string, file: string | null };
+/** where a menu opens: viewport coordinates */
+type Point = { x: number, y: number };
 class PagePicker extends FuzzySuggestModal<PickItem> {
   items: PickItem[];
   onPick: (item: PickItem) => void;
@@ -102,7 +104,7 @@ class TextPrompt extends Modal {
           onSame(matchPath, addParent), onDifferent(newName, renames:[{path, newName}])} */
 type CollisionOpts = {
   name: string, matches: (PageInfo & { via: string })[], parentPath: string | null, parentName: string | null | undefined, newType: string,
-  describe: (page: NameEntry) => string, validate: (newName: string, renames: Rename[]) => string | null,
+  describe: (page: PageInfo) => string, validate: (newName: string, renames: Rename[]) => string | null,
   onSame: (matchPath: string, addParent: boolean) => any, onDifferent: (newName: string, renames: Rename[]) => any,
 };
 type Rename = { path: string, newName: string };
@@ -214,9 +216,9 @@ class TreeView extends ItemView {
     return JSON.stringify([g.sig, active ? active.path : null, main && main.view ? main.view.getViewType() : "", [...p.expanded].sort(), todayISO()]);
   }
 
-  refresh(g: ReturnType<typeof buildGraph>) { if (this.signature(g) !== this._sig) this.render(g); }
+  refresh(g: Graph<PageInfo>) { if (this.signature(g) !== this._sig) this.render(g); }
 
-  render(graph?: ReturnType<typeof buildGraph>) {
+  render(graph?: Graph<PageInfo>) {
     const p = this.plugin;
     const el = this.contentEl;
     const scroll = el.scrollTop;
@@ -295,8 +297,8 @@ class TreeView extends ItemView {
       const row = this.pinnedRow(sc, { cls: "pks-shortcut", text: s.name, active: s.path === activePath, onClick: () => p.openPath(s.path) });
       row.dataset.path = s.path;
       this.starButton(row, s.path, true);
-      const showMenu = (pos) => p.nodeMenu(s.path, pos);
-      row.addEventListener("contextmenu", (e) => { e.preventDefault(); showMenu({ x: e.clientX, y: e.clientY }); });
+      const showMenu = (pos: Point) => p.nodeMenu(s.path, pos);
+      row.addEventListener("contextmenu", (e: MouseEvent) => { e.preventDefault(); showMenu({ x: e.clientX, y: e.clientY }); });
       attachLongPress(row, showMenu);
     }
   }
@@ -313,19 +315,20 @@ class TreeView extends ItemView {
     return row;
   }
 
-  starButton(row, path, starred) { return this.plugin.starButton(row, path, starred, "pks-row-star"); }
+  starButton(row: HTMLElement, path: string, starred: boolean) { return this.plugin.starButton(row, path, starred, "pks-row-star"); }
 
-  toolButton(parent, icon, label, fn) {
+  toolButton(parent: HTMLElement, icon: string, label: string, fn: () => void) {
     const b = parent.createEl("button", { cls: "clickable-icon pks-tool", attr: { "aria-label": label } });
     setIcon(b, icon);
     b.addEventListener("click", fn);
   }
 
-  renderNode(container, path, g, depth, seen, activePath) {
+  renderNode(container: HTMLElement, path: string, g: Graph<PageInfo>, depth: number, seen: Set<string>, activePath: string | null) {
     if (seen.has(path)) return;
     const seen2 = new Set(seen); seen2.add(path);
     const p = this.plugin;
     const page = g.byPath.get(path);
+    if (!page) return;
     const kids = g.children.get(path) || [];
     const open = p.expanded.has(path);
     const row = container.createDiv({ cls: "pks-row" + (path === activePath ? " is-active" : "") });
@@ -334,15 +337,15 @@ class TreeView extends ItemView {
     const chev = row.createSpan({ cls: "pks-chev" });
     if (kids.length) {
       setIcon(chev, open ? "chevron-down" : "chevron-right");
-      chev.addEventListener("click", (e) => { e.stopPropagation(); open ? p.expanded.delete(path) : p.expanded.add(path); p.saveExpanded(); this.render(); });
+      chev.addEventListener("click", (e: MouseEvent) => { e.stopPropagation(); open ? p.expanded.delete(path) : p.expanded.add(path); p.saveExpanded(); this.render(); });
     }
     row.createSpan({ cls: "pks-name", text: page.name });
     const add = row.createSpan({ cls: "pks-add clickable-icon", attr: { "aria-label": "New child page" } });
     setIcon(add, "plus");
-    add.addEventListener("click", (e) => { e.stopPropagation(); p.promptNewChild(path); });
+    add.addEventListener("click", (e: MouseEvent) => { e.stopPropagation(); p.promptNewChild(path); });
     row.addEventListener("click", () => p.openPath(path));
-    const showMenu = (pos) => p.nodeMenu(path, pos);
-    row.addEventListener("contextmenu", (e) => { e.preventDefault(); showMenu({ x: e.clientX, y: e.clientY }); });
+    const showMenu = (pos: Point) => p.nodeMenu(path, pos);
+    row.addEventListener("contextmenu", (e: MouseEvent) => { e.preventDefault(); showMenu({ x: e.clientX, y: e.clientY }); });
     attachLongPress(row, showMenu);
     if (open) for (const k of kids) this.renderNode(container, k, g, depth + 1, seen2, activePath);
   }
@@ -411,7 +414,7 @@ class StreamView extends ItemView {
     this.registerDomEvent(this.listEl, "click", (e) => this.onClick(e));
     const v = this.app.vault;
     this.registerEvent(v.on("modify", (f) => this.onModify(f)));
-    const rebuild = (f) => { if (this.isDailyPath(f && f.path)) this.scheduleRebuild(); };
+    const rebuild = (f: TAbstractFile | null) => { if (this.isDailyPath(f && f.path)) this.scheduleRebuild(); };
     this.registerEvent(v.on("create", rebuild));
     this.registerEvent(v.on("delete", rebuild));
     this.registerEvent(v.on("rename", (f, old) => { if (this.isDailyPath(f.path) || this.isDailyPath(old)) this.scheduleRebuild(); }));
@@ -424,16 +427,16 @@ class StreamView extends ItemView {
   }
 
   getState() { return { count: this.count, scroll: this.contentEl.scrollTop }; }
-  async setState(state, result) {
+  async setState(state: any, result: ViewStateResult) {
     if (state && state.count > this.count) this.count = state.count;
     if (state && typeof state.scroll === "number") this.pendingScroll = state.scroll;
     await super.setState(state, result);
     await this.rebuild();
   }
   getEphemeralState() { return { scroll: this.contentEl.scrollTop }; }
-  setEphemeralState(s) { if (s && typeof s.scroll === "number") { this.pendingScroll = s.scroll; this.applyScroll(); } }
+  setEphemeralState(s: { scroll?: unknown } | null) { if (s && typeof s.scroll === "number") { this.pendingScroll = s.scroll; this.applyScroll(); } }
 
-  isDailyPath(p) { return !!p && !!this.cfg && p.startsWith(this.cfg.folder + "/") && p.endsWith(".md"); }
+  isDailyPath(p: string | null | undefined) { return !!p && !!this.cfg && p.startsWith(this.cfg.folder + "/") && p.endsWith(".md"); }
 
   scheduleRebuild() {
     if (this._rt) clearTimeout(this._rt);
@@ -493,7 +496,7 @@ class StreamView extends ItemView {
     return { iso, path, el, titleEl, bodyEl };
   }
 
-  async renderDay(d) {
+  async renderDay(d: StreamDay) {
     if (d.editing) return;
     const file = this.plugin.fileAt(d.path);
     d.text = file ? await this.app.vault.cachedRead(file) : null;
@@ -511,7 +514,7 @@ class StreamView extends ItemView {
     else await MarkdownRenderer.renderMarkdown(body, target, d.path, d.comp);
   }
 
-  onModify(f) {
+  onModify(f: TAbstractFile) {
     for (const d of this.days.values()) {
       if (d.path !== f.path) continue;
       if (d.editing || d.saving) return; // our own save, or an outside change while typing: keep the text box
@@ -520,21 +523,21 @@ class StreamView extends ItemView {
     }
   }
 
-  onClick(e) {
-    const t = e.target;
-    const dayEl = t.closest(".pks-day");
-    const d = dayEl && this.days.get(dayEl.dataset.date);
+  onClick(e: MouseEvent) {
+    const t = e.target as HTMLElement;
+    const dayEl = t.closest<HTMLElement>(".pks-day");
+    const d = dayEl && this.days.get(dayEl.dataset.date ?? "");
     if (!d) return;
     if (t.closest(".pks-day-title")) { e.preventDefault(); this.openDay(d); return; }
     if (d.editing) return;
     if (t.closest(".pks-block")) return; // pks-tasks / pks-due / pks-children handle their own taps
-    const cb = t.closest("input.task-list-item-checkbox");
+    const cb = t.closest<HTMLInputElement>("input.task-list-item-checkbox");
     if (cb) { this.toggleTask(d, cb); return; }
     const a = t.closest("a");
     if (a) {
       if (a.hasClass("internal-link")) {
         e.preventDefault();
-        this.app.workspace.openLinkText(a.getAttribute("data-href") || a.getAttribute("href"), d.path, e.ctrlKey || e.metaKey);
+        this.app.workspace.openLinkText(a.getAttribute("data-href") || a.getAttribute("href") || "", d.path, e.ctrlKey || e.metaKey);
       } else if (a.hasClass("tag")) {
         e.preventDefault();
         const search = (this.app as any).internalPlugins?.getPluginById?.("global-search")?.instance;
@@ -549,7 +552,7 @@ class StreamView extends ItemView {
 
   /* MarkdownRenderer doesn't tag list items with source lines, so match the nth rendered
      checkbox (outside pks blocks) to the nth task in the file's metadata. */
-  async toggleTask(d, cb) {
+  async toggleTask(d: StreamDay, cb: HTMLInputElement) {
     const file = this.plugin.fileAt(d.path);
     if (!file) return;
     const boxes = [...d.bodyEl.querySelectorAll("input.task-list-item-checkbox")].filter((b) => !b.closest(".pks-block"));
@@ -567,7 +570,7 @@ class StreamView extends ItemView {
   }
 
   /* Must stay synchronous up to focus(): iOS only raises the keyboard for focus() inside the tap. */
-  startEdit(d) {
+  startEdit(d: StreamDay) {
     if (d.editing) return;
     for (const o of this.days.values()) if (o.editing && o !== d) this.stopEdit(o);
     const src = d.text != null ? d.text : this.plugin.newDayText(d.iso, this.template);
@@ -595,13 +598,13 @@ class StreamView extends ItemView {
     ta.setSelectionRange(pos, pos);
   }
 
-  queueSave(d) {
-    clearTimeout(d.timer);
+  queueSave(d: StreamDay) {
+    clearTimeout(d.timer ?? undefined);
     d.timer = window.setTimeout(() => this.save(d), 400);
   }
 
-  async save(d) {
-    clearTimeout(d.timer);
+  async save(d: StreamDay) {
+    clearTimeout(d.timer ?? undefined);
     d.timer = null;
     if (!d.ta) return;
     const body = d.ta.value;
@@ -625,7 +628,7 @@ class StreamView extends ItemView {
     if (d.saving === mine) d.saving = null;
   }
 
-  async stopEdit(d) {
+  async stopEdit(d: StreamDay) {
     if (!d.editing) return;
     await this.save(d);
     d.editing = false;
@@ -634,7 +637,7 @@ class StreamView extends ItemView {
     await this.renderDay(d);
   }
 
-  async openDay(d) {
+  async openDay(d: StreamDay) {
     if (d.editing) await this.stopEdit(d);
     let file = this.plugin.fileAt(d.path);
     if (!file) file = await this.plugin.createDaily(d.iso);
@@ -704,14 +707,14 @@ class AllPagesView extends ItemView {
   }
 
   getState() { return { query: this.query, unfiledOnly: this.unfiledOnly }; }
-  async setState(state, result) {
+  async setState(state: any, result: ViewStateResult) {
     if (state) { this.query = state.query || ""; this.unfiledOnly = !!state.unfiledOnly; }
     if (this.input) this.input.value = this.query;
     await super.setState(state, result);
     this.renderList();
   }
   getEphemeralState() { return { scroll: this.contentEl.scrollTop }; }
-  setEphemeralState(s) { if (s && typeof s.scroll === "number") { const y = s.scroll; requestAnimationFrame(() => { this.contentEl.scrollTop = y; }); } }
+  setEphemeralState(s: { scroll?: unknown } | null) { if (s && typeof s.scroll === "number") { const y = s.scroll; requestAnimationFrame(() => { this.contentEl.scrollTop = y; }); } }
 
   renderList() {
     if (!this.listEl) return;
@@ -723,7 +726,7 @@ class AllPagesView extends ItemView {
     if (!unfiledCount) this.unfiledOnly = false;
 
     this.chips.empty();
-    const chip = (text, on, fn, cls) => {
+    const chip = (text: string, on: boolean, fn: () => void, cls?: string) => {
       const c = this.chips.createSpan({ cls: "pks-chip pks-filter-chip " + (cls || "") + (on ? " is-on" : ""), text });
       c.addEventListener("click", fn);
     };
@@ -753,11 +756,11 @@ class AllPagesView extends ItemView {
         if (chain.length) meta.createSpan({ cls: "pks-all-where", text: chain.slice(-2).join(" › ") });
       }
       if (meta.childElementCount) meta.createSpan({ cls: "pks-sep", text: "·" });
-      meta.createSpan({ cls: "pks-all-time", text: relTime(pg.mtime, now) });
-      p.starButton(row, pg.path, pg.starred, "pks-all-star");
+      meta.createSpan({ cls: "pks-all-time", text: relTime(pg.mtime ?? 0, now) });
+      p.starButton(row, pg.path, !!pg.starred, "pks-all-star");
       row.addEventListener("click", () => p.openPath(pg.path));
-      const showMenu = (pos) => p.nodeMenu(pg.path, pos);
-      row.addEventListener("contextmenu", (e) => { e.preventDefault(); showMenu({ x: e.clientX, y: e.clientY }); });
+      const showMenu = (pos: Point) => p.nodeMenu(pg.path, pos);
+      row.addEventListener("contextmenu", (e: MouseEvent) => { e.preventDefault(); showMenu({ x: e.clientX, y: e.clientY }); });
       attachLongPress(row, showMenu);
     }
     if (!shown.length) this.listEl.createDiv({ cls: "pks-empty pks-all-none", text: this.query ? `No page matches “${this.query}”.` : "No pages." });
@@ -887,7 +890,7 @@ class PksHierarchy extends Plugin {
   isPage(file: any): file is TFile { return this.isNote(file) && !this.isDaily(file); }
   notes() { return this.app.vault.getMarkdownFiles().filter((f) => this.isNote(f)); }
 
-  pageInfo(file) {
+  pageInfo(file: TFile): PageInfo {
     const fm = (this.app.metadataCache.getFileCache(file) || {}).frontmatter || {};
     const parents: string[] = [];
     for (const name of parseLinkValues(fm.parent)) {
@@ -900,13 +903,13 @@ class PksHierarchy extends Plugin {
   pages() { return this.app.vault.getMarkdownFiles().filter((f) => this.isPage(f)).map((f) => this.pageInfo(f)); }
   graph() { return buildGraph(this.pages()); }
 
-  rootPath(g) {
-    for (const r of g.roots) if (g.byPath.get(r).name === this.settings.rootName) return r;
+  rootPath(g: Graph<PageInfo>) {
+    for (const r of g.roots) if (g.byPath.get(r)?.name === this.settings.rootName) return r;
     return null;
   }
 
-  fileAt(path) { const f = this.app.vault.getAbstractFileByPath(path); return f instanceof TFile ? f : null; }
-  linkTo(path, from) { const f = this.fileAt(path); return f ? this.app.metadataCache.fileToLinktext(f, from || "", true) : path; }
+  fileAt(path: string) { const f = this.app.vault.getAbstractFileByPath(path); return f instanceof TFile ? f : null; }
+  linkTo(path: string, from?: string) { const f = this.fileAt(path); return f ? this.app.metadataCache.fileToLinktext(f, from || "", true) : path; }
 
   /* ---- §7.3 refresh + live pks-* blocks ----
      Two kinds of events: vault content changed (data = true: notes edited, created, renamed,
@@ -966,7 +969,7 @@ class PksHierarchy extends Plugin {
     this.saveData({ expanded: this.settings.expanded, rootInit: !!this.settings.rootInit });
   }
 
-  async activateTree(reveal) {
+  async activateTree(reveal: boolean) {
     let leaf: WorkspaceLeaf | null = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
     if (!leaf) {
       leaf = this.app.workspace.getLeftLeaf(false);
@@ -982,20 +985,20 @@ class PksHierarchy extends Plugin {
     const cfg = { ...DAILY_DEFAULTS };
     try {
       const raw = JSON.parse(await this.app.vault.adapter.read(`${this.app.vault.configDir}/daily-notes.json`));
-      for (const k of Object.keys(cfg)) if (typeof raw[k] === "string" && raw[k].trim()) cfg[k] = raw[k].trim();
+      for (const k of Object.keys(cfg) as (keyof DailyConfig)[]) if (typeof raw[k] === "string" && raw[k].trim()) cfg[k] = raw[k].trim();
     } catch (e) { /* defaults */ }
     cfg.folder = cfg.folder.replace(/^\/+|\/+$/g, "");
     this._dailyCfg = cfg;
     return cfg;
   }
 
-  dailyPath(iso, cfg) {
+  dailyPath(iso: string, cfg: DailyConfig) {
     const name = moment(iso, "YYYY-MM-DD").format(cfg.format);
     return `${cfg.folder ? cfg.folder + "/" : ""}${name}.md`;
   }
 
   /* iso -> path for every existing daily note */
-  dailyNotes(cfg) {
+  dailyNotes(cfg: DailyConfig) {
     const out = new Map();
     const pre = cfg.folder ? cfg.folder + "/" : "";
     for (const f of this.app.vault.getMarkdownFiles()) {
@@ -1006,21 +1009,21 @@ class PksHierarchy extends Plugin {
     return out;
   }
 
-  async templateText(cfg) {
+  async templateText(cfg: DailyConfig) {
     if (!cfg.template) return "";
     const path = cfg.template.endsWith(".md") ? cfg.template : cfg.template + ".md";
     const f = this.fileAt(path);
     return f ? await this.app.vault.cachedRead(f) : "";
   }
 
-  newDayText(iso, template) {
+  newDayText(iso: string, template: string) {
     const now = moment();
     const day = moment(iso + "T" + now.format("HH:mm:ss"));
     const title = day.format((this._dailyCfg || DAILY_DEFAULTS).format);
     return fillTemplate(template, title, (f) => day.format(f));
   }
 
-  async createDaily(iso) {
+  async createDaily(iso: string) {
     const cfg = await this.dailyConfig();
     const path = this.dailyPath(iso, cfg);
     const existing = this.fileAt(path);
@@ -1105,10 +1108,10 @@ class PksHierarchy extends Plugin {
 
   /* One-tap star toggle: outline when off, filled yellow when on. Flips at once (the note is
      rewritten in the background and the Tree's Shortcuts follow on the next refresh). */
-  starButton(parent, path, starred, cls) {
+  starButton(parent: HTMLElement, path: string, starred: boolean, cls: string) {
     const b = parent.createSpan({ cls: "pks-star clickable-icon " + (cls || "") + (starred ? " is-starred" : ""), attr: { role: "button", "aria-label": starred ? "Remove from Shortcuts" : "Add to Shortcuts", "aria-pressed": String(!!starred) } });
     setIcon(b, "star");
-    b.addEventListener("click", (e) => {
+    b.addEventListener("click", (e: MouseEvent) => {
       e.preventDefault(); e.stopPropagation();
       const on = !b.classList.contains("is-starred");
       b.classList.toggle("is-starred", on);
@@ -1116,7 +1119,7 @@ class PksHierarchy extends Plugin {
       b.setAttribute("aria-label", on ? "Remove from Shortcuts" : "Add to Shortcuts");
       this.toggleStar(path, on);
     });
-    b.addEventListener("touchstart", (e) => e.stopPropagation(), { passive: true }); // no long-press menu from the star
+    b.addEventListener("touchstart", (e: TouchEvent) => e.stopPropagation(), { passive: true }); // no long-press menu from the star
     return b;
   }
 
@@ -1135,19 +1138,19 @@ class PksHierarchy extends Plugin {
   /* ---- §7.6 breadcrumbs bar ---- */
   /* Put the bar inside the scrolling document, just under the inline title,
      in both the editor (.cm-sizer) and reading view (.markdown-preview-sizer). */
-  renderCrumbs(view, g) {
+  renderCrumbs(view: MarkdownView, g: Graph<PageInfo>) {
     const host = view.contentEl;
     if (!host) return;
     const file = view.file;
     const sizers = host.querySelectorAll(".cm-sizer, .markdown-preview-sizer");
-    if (!file || !g.byPath.has(file.path)) { host.querySelectorAll(".pks-crumbs").forEach((b) => b.remove()); return; }
-    sizers.forEach((sizer) => {
-      let bar = sizer.querySelector(":scope > .pks-crumbs");
+    if (!file || !g.byPath.has(file.path)) { host.querySelectorAll(".pks-crumbs").forEach((b: Element) => b.remove()); return; }
+    sizers.forEach((sizer: Element) => {
+      let bar = sizer.querySelector<HTMLElement>(":scope > .pks-crumbs");
       if (!bar) {
         bar = document.createElement("div");
         bar.className = "pks-crumbs";
         const title = sizer.querySelector(".inline-title");
-        let anchor = title;
+        let anchor: Element | null = title;
         while (anchor && anchor.parentElement !== sizer) anchor = anchor.parentElement;
         if (anchor) anchor.after(bar); else sizer.prepend(bar);
       }
@@ -1158,11 +1161,13 @@ class PksHierarchy extends Plugin {
     });
   }
 
-  fillCrumbs(outer, file, g) {
+  fillCrumbs(outer: HTMLElement, file: TFile, g: Graph<PageInfo>) {
     outer.empty();
     const page = g.byPath.get(file.path);
+    if (!page) return;
+    const nameOf = (path: string) => g.byPath.get(path)?.name ?? path;
     const bar = outer.createDiv({ cls: "pks-crumbs-main" });
-    this.starButton(outer, file.path, page.starred, "pks-page-star");
+    this.starButton(outer, file.path, !!page.starred, "pks-page-star");
     const line = bar.createDiv({ cls: "pks-crumb-line" });
     const chain = ancestorChain(file.path, g.byPath);
     if (!chain.length && page.name !== this.settings.rootName) {
@@ -1172,15 +1177,15 @@ class PksHierarchy extends Plugin {
     // Ancestors only: the page's own name is already the title right above the bar.
     chain.forEach((a, i) => {
       if (i) line.createSpan({ cls: "pks-sep", text: "›" });
-      const s = line.createSpan({ cls: "pks-crumb", text: g.byPath.get(a).name });
+      const s = line.createSpan({ cls: "pks-crumb", text: nameOf(a) });
       s.addEventListener("click", () => this.openPath(a));
     });
     if (!line.childElementCount) line.remove(); // Home: child chips only
-    const others = page.parents.filter((q) => g.byPath.has(q)).slice(1);
+    const others = page.parents.filter((q: string) => g.byPath.has(q)).slice(1);
     if (others.length) {
       const also = bar.createDiv({ cls: "pks-also", text: "also in: " });
-      others.forEach((q, i) => {
-        const s = also.createSpan({ cls: "pks-crumb", text: g.byPath.get(q).name });
+      others.forEach((q: string, i: number) => {
+        const s = also.createSpan({ cls: "pks-crumb", text: nameOf(q) });
         s.addEventListener("click", () => this.openPath(q));
         if (i < others.length - 1) also.appendText(", ");
       });
@@ -1188,7 +1193,7 @@ class PksHierarchy extends Plugin {
     const kids = g.children.get(file.path) || [];
     const row = bar.createDiv({ cls: "pks-kids" });
     for (const k of kids.slice(0, 12)) {
-      const c = row.createSpan({ cls: "pks-chip", text: g.byPath.get(k).name });
+      const c = row.createSpan({ cls: "pks-chip", text: nameOf(k) });
       c.addEventListener("click", () => this.openPath(k));
     }
     if (kids.length > 12) row.createSpan({ cls: "pks-chip pks-more", text: `+${kids.length - 12} more` });
@@ -1197,7 +1202,7 @@ class PksHierarchy extends Plugin {
   }
 
   /* ---- §7.7 tree actions and new pages ---- */
-  nodeMenu(path, pos) {
+  nodeMenu(path: string, pos: Point) {
     const file = this.fileAt(path);
     if (!file) return;
     const menu = new Menu();
@@ -1215,7 +1220,7 @@ class PksHierarchy extends Plugin {
   }
 
   /* expand/collapse a page and everything below it; path null = whole tree */
-  setBranch(path, open) {
+  setBranch(path: string | null, open: boolean) {
     const g = this.graph();
     const targets = path ? [path, ...descendants(path, g.children)] : [...g.children.keys(), "__unfiled__"];
     for (const t of targets) open ? this.expanded.add(t) : this.expanded.delete(t);
@@ -1223,10 +1228,10 @@ class PksHierarchy extends Plugin {
     this.refreshAll();
   }
 
-  inferChildType(parentPath) {
+  inferChildType(parentPath: string | null) {
     const g = this.graph();
     const counts: Record<string, number> = {};
-    for (const k of g.children.get(parentPath) || []) {
+    for (const k of (parentPath && g.children.get(parentPath)) || []) {
       const t = g.byPath.get(k)?.type;
       if (t && t !== "hub") counts[t] = (counts[t] || 0) + 1;
     }
@@ -1235,12 +1240,12 @@ class PksHierarchy extends Plugin {
     return best;
   }
 
-  promptNewChild(parentPath) {
+  promptNewChild(parentPath: string | null) {
     const parentName = parentPath ? this.fileAt(parentPath)?.basename : null;
     new TextPrompt(this.app, parentName ? `New page under ${parentName}` : "New page", "Page name", (name) => this.createChild(parentPath, name)).open();
   }
 
-  async createChild(parentPath, rawName) {
+  async createChild(parentPath: string | null, rawName: string) {
     const name = sanitizeName(rawName);
     if (!name) return;
     const type = parentPath ? this.inferChildType(parentPath) : "note";
@@ -1256,7 +1261,7 @@ class PksHierarchy extends Plugin {
     });
   }
 
-  async createPage(parentPath, name, type, aliases) {
+  async createPage(parentPath: string | null, name: string, type: string, aliases?: string[]) {
     const folder = this.settings.pagesFolder;
     const path = `${folder}/${name}.md`;
     if (this.fileAt(path)) { new Notice(`"${name}" already exists — opening it.`); this.openPath(path); return; }
@@ -1275,21 +1280,21 @@ class PksHierarchy extends Plugin {
   }
 
   /* ---- §7.8 name collisions ---- */
-  describePage(m) {
-    const under = m.parents.map((q) => this.fileAt(q)?.basename).filter(Boolean);
+  describePage(m: Pick<PageInfo, "type" | "parents">) {
+    const under = m.parents.map((q: string) => this.fileAt(q)?.basename).filter(Boolean);
     return `type: ${m.type || "none"}, ${under.length ? "under " + under.join(", ") : "unfiled"}`;
   }
 
   /* would the vault be collision-free after creating newName (and renaming)? exceptPath = the wizard's own empty page */
-  collisionError(base, newName, renames, exceptPath) {
+  collisionError(base: string, newName: string, renames: Rename[], exceptPath?: string) {
     if (!newName) return "Enter a name.";
-    if (renames.some((r) => !r.newName)) return "Enter a name for the existing page.";
+    if (renames.some((r: Rename) => !r.newName)) return "Enter a name for the existing page.";
         const after: NameEntry[] = this.pages().filter((p) => p.path !== exceptPath).map((p) => {
-      const r = renames.find((x) => x.path === p.path);
+      const r = renames.find((x: Rename) => x.path === p.path);
       return r ? Object.assign({}, p, { name: r.newName, aliases: [...p.aliases, base] }) : p;
     });
         const fresh: NameEntry = { path: "\u0000new", name: newName, aliases: [] };
-    const taken = findNameMatches(newName, after).concat(renames.flatMap((r) => findNameMatches(r.newName, after.concat([fresh]), r.path)));
+    const taken = findNameMatches(newName, after).concat(renames.flatMap((r: Rename) => findNameMatches(r.newName, after.concat([fresh]), r.path)));
     if (taken.length) return `“${taken[0].name}” is taken — pick another qualifier (people: surname or context).`;
     const withAlias = findCollisions(after.concat([Object.assign({}, fresh, { aliases: [base] })]));
     if (withAlias.length && findCollisions(after.concat([fresh])).length) return `Still clashes with “${withAlias[0].names.join("”, “")}”.`;
@@ -1402,7 +1407,7 @@ class PksHierarchy extends Plugin {
 
   /* ---- §7.10 new-page wizard ---- */
   /* a page created empty (e.g. by tapping an unresolved [[link]]) */
-  onCreate(file) {
+  onCreate(file: TAbstractFile) {
     if (!this.ready || !(file instanceof TFile) || file.extension !== "md") return;
     if (this.creating.has(file.path) || !this.isPage(file)) return;
     setTimeout(async () => {
@@ -1416,7 +1421,7 @@ class PksHierarchy extends Plugin {
     }, 500);
   }
 
-  runWizard(file) {
+  runWizard(file: TFile) {
     const g = this.graph();
     const items: PickItem[] = [{ label: "— Skip (leave unfiled) —", file: null }];
     for (const p of g.byPath.values()) if (p.path !== file.path) items.push({ label: p.name, file: p.path });
@@ -1471,7 +1476,7 @@ class PksHierarchy extends Plugin {
   }
 
   /* ---- §7.11 block references ---- */
-  copyBlockRef(editor, view) {
+  copyBlockRef(editor: Editor, view: MarkdownView | MarkdownFileInfo) {
     const file = view.file;
     if (!file) return;
     const lineNo = editor.getCursor().line;
@@ -1485,14 +1490,14 @@ class PksHierarchy extends Plugin {
   }
 
   /* ---- §7.12 code blocks: pks-children, pks-due, pks-tasks ---- */
-  linkEl(parent, path, from) {
+  linkEl(parent: HTMLElement, path: string, from: string) {
     const name = this.fileAt(path)?.basename || path;
     const a = parent.createEl("a", { cls: "internal-link", text: name, href: name });
-    a.addEventListener("click", (e) => { e.preventDefault(); this.app.workspace.openLinkText(this.linkTo(path, from), from, e.ctrlKey || e.metaKey); });
+    a.addEventListener("click", (e: MouseEvent) => { e.preventDefault(); this.app.workspace.openLinkText(this.linkTo(path, from), from, e.ctrlKey || e.metaKey); });
     return a;
   }
 
-  renderChildren(source, el, ctx) {
+  renderChildren(source: string, el: HTMLElement, ctx: MarkdownPostProcessorContext) {
     const opts = parseOptions(source);
     const g = this.graph();
     const target = opts.of ? this.app.metadataCache.getFirstLinkpathDest(parseLinkValues(opts.of)[0] || "", ctx.sourcePath)?.path : ctx.sourcePath;
@@ -1527,7 +1532,7 @@ class PksHierarchy extends Plugin {
 
   /* Due soon: frontmatter dates (collectDue) plus open tasks with `due:` (taskDue), which are also
      the ones a vault's reminders workflow pushes to the phone. Overdue tasks stay listed until checked off. */
-  async renderDue(source, el, ctx) {
+  async renderDue(source: string, el: HTMLElement, ctx: MarkdownPostProcessorContext) {
     const opts = parseOptions(source);
     const days = parseInt(opts.days || "14", 10);
     const today = todayISO();
@@ -1561,7 +1566,7 @@ class PksHierarchy extends Plugin {
   }
 
   /* Open tasks of every *other* note: the block's own note already shows its tasks above it. */
-  async renderTasks(source, el, ctx) {
+  async renderTasks(source: string, el: HTMLElement, ctx: MarkdownPostProcessorContext) {
     const opts = parseOptions(source);
     const limit = parseInt(opts.limit || "50", 10);
     el.addClass("pks-block");
@@ -1594,16 +1599,16 @@ class PksHierarchy extends Plugin {
 
   /* one row of a pks-tasks block: the checkbox ticks the task; tapping the text edits it in place
      (Roam Backlinks style: text box + Save / Cancel) and writes back to that line of the source note */
-  taskRow(ul, file, t) {
+  taskRow(ul: HTMLElement, file: TFile, t: { line: number, raw: string, text: string }) {
     const li = ul.createEl("li", { cls: "task-list-item pks-task" });
     const cb = li.createEl("input", { type: "checkbox", cls: "task-list-item-checkbox" });
     const txt = li.createSpan({ cls: "pks-task-text" });
     const show = () => { txt.setText(" " + (t.text.replace(/\[\[([^\]|]+\|)?([^\]]+)\]\]/g, "$2") || "(empty)")); };
     show();
     // keep taps away from the editor around the block (Live Preview would jump into the code block)
-    for (const ev of ["mousedown", "click", "pointerdown", "touchstart"]) li.addEventListener(ev, (e) => e.stopPropagation());
+    for (const ev of ["mousedown", "click", "pointerdown", "touchstart"]) li.addEventListener(ev, (e: Event) => e.stopPropagation());
     // write a change to the task's line; returns false if the line can't be found any more
-    const write = async (fn) => {
+    const write = async (fn: (line: string) => string | null) => {
       let ok = false;
       await this.app.vault.process(file, (data) => {
         const ls = data.split("\n");
@@ -1618,10 +1623,10 @@ class PksHierarchy extends Plugin {
       return ok;
     };
     cb.addEventListener("change", async () => {
-      if (await write((l) => l.replace(/\[ \]/, "[x]"))) li.addClass("is-checked");
+      if (await write((l: string) => l.replace(/\[ \]/, "[x]"))) li.addClass("is-checked");
       else cb.checked = false;
     });
-    txt.addEventListener("click", (e) => {
+    txt.addEventListener("click", (e: MouseEvent) => {
       e.preventDefault();
       if (li.hasClass("is-editing") || li.hasClass("is-checked")) return;
       li.addClass("is-editing");
@@ -1641,17 +1646,17 @@ class PksHierarchy extends Plugin {
         const v = ta.value.replace(/\s*\n\s*/g, " ").trim();
         if (v === t.text.trim()) { close(); return; }
         save.disabled = true;
-        if (await write((l) => setTaskText(l, v))) t.text = taskText(t.raw) ?? v;
+        if (await write((l: string) => setTaskText(l, v))) t.text = taskText(t.raw) ?? v;
         show(); close();
       };
       ta.addEventListener("input", fit);
-      ta.addEventListener("keydown", (ev) => {
+      ta.addEventListener("keydown", (ev: KeyboardEvent) => {
         ev.stopPropagation();
         if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); commit(); }
         else if (ev.key === "Escape") { ev.preventDefault(); close(); }
       });
-      save.addEventListener("click", (ev) => { ev.preventDefault(); commit(); });
-      cancel.addEventListener("click", (ev) => { ev.preventDefault(); close(); });
+      save.addEventListener("click", (ev: MouseEvent) => { ev.preventDefault(); commit(); });
+      cancel.addEventListener("click", (ev: MouseEvent) => { ev.preventDefault(); close(); });
       ta.focus();
       ta.setSelectionRange(ta.value.length, ta.value.length);
       requestAnimationFrame(fit);
