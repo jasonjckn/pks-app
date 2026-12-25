@@ -109,7 +109,8 @@ node scripts/screenshots.mts   # the README's screenshots, from a made-up demo v
 - e2e steps are in 4 groups, each starting from a fresh vault (`test/e2e.mts` › Sharding);
   `scripts/e2e-parallel.mts` runs one Obsidian per group, so a step may only use what earlier
   steps of its own group made. Waits are `settle()`: until the app is idle, never a fixed sleep.
-- Dependencies are pinned exactly. Only `yaml` runs outside tests (check-vault); the plugin bundles none.
+- Dependencies are pinned exactly. Outside tests and builds, only `yaml` (check-vault) and `isomorphic-git` (the
+  encrypted sync) run. PKS Hierarchy bundles no package; Sealed Sync bundles `isomorphic-git` and what it needs.
 - Tool versions (Obsidian, gitleaks, Node) are pinned in `scripts/versions.json`, and the plugins we
   don't own (Roam Backlinks, BRAT) in `scripts/plugin-pins.json`: repo, full commit SHA, download URL
   and each file's SHA-256. `scripts/tools.mts` downloads them into `.tools/` and fails on a hash
@@ -170,6 +171,9 @@ Everything a vault runs is code here, so a vault repo holds only notes and setti
   · N notes · date`. It is made from each page's frontmatter (`summary:`, `aliases:`, `parent:`) and
   its synthesis file, so it can't drift from the pages; run it after adding, renaming or
   re-describing a page.
+- **`scripts/install-plugin.mts --plugin <id> --vault <vault>`**: puts one of this repo's plugins into a vault that
+  carries its own, and pins it to the commit it was built from. It lists what changed since the pinned commit, and
+  installs only the commit you name as reviewed ([`docs/plugin-updates.md`](docs/plugin-updates.md)).
 - **`scripts/check-public.mts <vault>`**: the privacy scan on this repo with the vault's page
   names as a denylist; run it before pushing here.
 
@@ -187,7 +191,7 @@ Turning an existing vault into an encrypted one, step by step: [`sealed/CONVERT.
 - **In a GitHub Actions run**, the action `sealed/action.yml` opens a checkout of the encrypted repo into a folder of
   readable notes for the steps after it, such as Reminders above; the run's machine holds them until the job ends.
 - **On a phone or tablet**, the Obsidian plugin Sealed Sync (`sealed/plugin/`, built into `dist-sealed/`; no release:
-  copy it into the vault from a chosen commit). It makes no network request: another app, such as Working Copy, carries
+  `scripts/install-plugin.mts` puts it in the vault from a commit you reviewed). It makes no network request: another app, such as Working Copy, carries
   `sealed/`. On a computer it does nothing.
 - **Tests**: `npm test` runs the rules and a short round of the scenarios (three devices, offline edits, kills at any
   point); `npm run sealed-scenarios` is the long round, several minutes, to run after any change to the engine or to
