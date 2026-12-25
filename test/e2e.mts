@@ -292,7 +292,7 @@ step("Empty days are deleted, like Roam", 2, async () => {
     const p = app.plugins.plugins["pks-hierarchy"];
     const tpl = await p.templateText(await p.dailyConfig());
     const iso = (n: number) => (window as any).moment(t).subtract(n, "days").format("YYYY-MM-DD");
-    const [empty, written] = [iso(101), iso(103)]; // days nothing else uses (the vault's real notes stay)
+    const [empty, written, open] = [iso(101), iso(103), iso(105)]; // days nothing else uses
     const at = (d: string) => app.vault.getAbstractFileByPath(`Daily/${d}.md`);
     await app.vault.create(`Daily/${empty}.md`, p.newDayText(empty, tpl));
     await app.vault.create(`Daily/${written}.md`, p.newDayText(written, tpl).replace("## Journal\n- ", "## Journal\n- wrote this"));
@@ -300,102 +300,31 @@ step("Empty days are deleted, like Roam", 2, async () => {
     const tf = at(t);
     if (tf) await app.vault.delete(tf);
     await p.openToday();
+    // an untouched past day, open in a tab of its own
+    const leaf = app.workspace.getLeaf("tab");
+    await leaf.openFile(await app.vault.create(`Daily/${open}.md`, p.newDayText(open, tpl)));
     const timed = await p.cleanEmptyDays(); // the startup/hourly run
-    const has = { empty: !!at(empty), written: !!at(written), today: !!at(t) };
-    await p.onHide();                       // leaving the app
+    const has = { empty: !!at(empty), written: !!at(written), open: !!at(open), today: !!at(t) };
+    // leaving the app and coming back deletes nothing: an untouched today waits until it is a past day
+    let state = "hidden";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await new Promise((res) => setTimeout(res, 300));
     const hidden = !!at(t);
-    await p.onShow();                       // coming back
-    await new Promise((res) => setTimeout(res, 500));
-    const v = (app.workspace.getMostRecentLeaf(app.workspace.rootSplit).view as MarkdownView);
-    return { timed, has, hidden, back: !!at(t), openPath: v.file && v.file.path, emptyPath: `Daily/${empty}.md` };
+    state = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    delete ((document as any)).visibilityState;
+    leaf.detach();
+    const later = await p.cleanEmptyDays(); // its tab closed: the next run takes it
+    return { timed, has, hidden, later, emptyPath: `Daily/${empty}.md`, openPath: `Daily/${open}.md` };
   }, today);
   check(!r.has.empty && r.timed.includes(r.emptyPath), `an untouched past day is deleted (removed ${JSON.stringify(r.timed)})`);
   check(r.has.written, "a past day with writing is kept");
+  check(r.has.open && r.later.includes(r.openPath), `an untouched past day open in a tab is kept until the tab is closed (then removed ${JSON.stringify(r.later)})`);
   const ver = await page.evaluate(() => ({ shown: document.querySelector(".pks-tree .pks-tree-toolbar .pks-version")?.textContent, want: "v" + app.plugins.plugins["pks-hierarchy"].manifest.version }));
   check(ver.shown === ver.want, `Tree toolbar shows the plugin version (got ${ver.shown})`);
-  check(r.has.today, "today is kept while the app is in use");
-  check(!r.hidden, "an untouched today is deleted when the app is hidden (before the phone commits)");
-  check(r.back && r.openPath === `Daily/${today}.md`, `coming back reopens today in its tab (got ${r.openPath})`);
-  // today with writing survives hiding
-  const kept = await page.evaluate(async (t) => {
-    const p = app.plugins.plugins["pks-hierarchy"];
-    const f = (app.vault.getAbstractFileByPath(`Daily/${t}.md`) as TFile);
-    await app.vault.process(f, (s) => s.replace("## Journal\n- ", "## Journal\n- did a thing"));
-    await p.onHide(); await p.onShow();
-    return !!app.vault.getAbstractFileByPath(`Daily/${t}.md`);
-  }, today);
-  check(kept, "a today with writing is kept when the app is hidden");
-  // real visibilitychange events: leave, come back, leave again quickly (the phone's open-quit-open-quit)
-  const flip = await page.evaluate(async (t) => {
-    const p = app.plugins.plugins["pks-hierarchy"];
-    const at = () => !!app.vault.getAbstractFileByPath(`Daily/${t}.md`);
-    const wait = (ms: number) => new Promise((res) => setTimeout(res, ms));
-    let state = "visible";
-    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
-    const set = async (s: string) => { state = s; document.dispatchEvent(new Event("visibilitychange")); await p.dayOps; };
-    const f = (app.vault.getAbstractFileByPath(`Daily/${t}.md`) as TFile);
-    await app.vault.modify(f, p.newDayText(t, await p.templateText(await p.dailyConfig()))); // untouched again, still open
-    await set("hidden"); const a = at();
-    await set("visible"); await wait(500); await set("hidden"); const b = at();
-    await set("visible"); await wait(3500); await p.dayOps; const c = at();
-    delete ((document as any)).visibilityState;
-    return { a, b, c };
-  }, today);
-  check(!flip.a, "leaving deletes an untouched today (visibilitychange)");
-  check(!flip.b, "a quick come-back-and-leave doesn't recreate it before the next commit");
-  check(flip.c, "staying back a few seconds reopens today");
-  // the fast path: the delete starts inside the visibilitychange handler, before anything awaits
-  const fast = await page.evaluate(async (t) => {
-    const p = app.plugins.plugins["pks-hierarchy"];
-    await p.refreshTodayState();
-    const before = p.todayState && p.todayState.untouched;
-    const started = p.hideToday();
-    await new Promise((res) => setTimeout(res, 300));
-    const gone = !app.vault.getAbstractFileByPath(`Daily/${t}.md`);
-    await p.onShow();
-    // unsaved typing in the open editor keeps it
-    const v = (app.workspace.getMostRecentLeaf(app.workspace.rootSplit).view as MarkdownView);
-    await p.refreshTodayState();
-    v.editor.setValue(v.editor.getValue().replace("## Journal\n- ", "## Journal\n- typing"));
-    const keptTyping = !p.hideToday();
-    return { before, started, gone, keptTyping };
-  }, today);
-  check(fast.before && fast.started && fast.gone, `hideToday deletes an untouched today with no await first (${JSON.stringify(fast)})`);
-  check(fast.keptTyping, "hideToday keeps today when the open editor has unsaved typing");
-  // today opened moments before leaving (the phone's "open daily note" Shortcut, Obsidian's own
-  // Daily notes plugin): the refresh from its create event hasn't landed when the app is hidden
-  const late = await page.evaluate(async (t) => {
-    const p = app.plugins.plugins["pks-hierarchy"];
-    const path = `Daily/${t}.md`;
-    const old = app.vault.getAbstractFileByPath(path);
-    if (old) await app.vault.delete(old);
-    await p.refreshTodayState(); // settled: no file
-    const filled = p.todayState.filled;
-    const f = await app.vault.create(path, filled); // made by something else, not createDaily
-    await app.workspace.getLeaf(false).openFile(f);
-    p.todayState = { ...p.todayState, exists: false, untouched: false }; // what it still says while
-    p.todayGen = p.todaySettled + 1; //                                     the refresh is in flight
-    const started = p.hideToday();
-    await new Promise((res) => setTimeout(res, 300));
-    const gone = !app.vault.getAbstractFileByPath(path);
-    // the same, with no editor showing it: nothing synchronous to judge by, so it is left to onHide
-    const g = app.vault.getAbstractFileByPath(path) || await app.vault.create(path, filled); // still there if the fast path missed it
-    app.workspace.getLeavesOfType("markdown").forEach((l) => { if ((l.view as MarkdownView).file?.path === path) l.detach(); });
-    p.todayState = { ...p.todayState, exists: false, untouched: false };
-    p.todayGen = p.todaySettled + 1;
-    const leftClosed = !p.hideToday() && !!app.vault.getAbstractFileByPath(path);
-    await app.vault.delete(g);
-    // createDaily records the note it wrote at once, so no refresh is needed before a hide
-    await p.createDaily(t);
-    const s = p.todayState;
-    const recorded = !!s && s.exists && s.untouched && p.todaySettled === p.todayGen;
-    await p.onShow();
-    await p.refreshTodayState();
-    return { started, gone, leftClosed, recorded };
-  }, today);
-  check(late.started && late.gone, `hideToday deletes a today opened just before leaving, before its state is read (${JSON.stringify(late)})`);
-  check(late.leftClosed, "hideToday leaves an unread, unopened today to onHide");
-  check(late.recorded, "createDaily records today's state without waiting for a refresh");
+  check(r.has.today && !r.timed.includes(`Daily/${today}.md`), "an untouched today is kept by the cleanup");
+  check(r.hidden, "and when the app is hidden: it is tomorrow's cleanup that removes it");
 });
 
 step("Name collisions", 3, async () => {
@@ -790,7 +719,7 @@ step("Updates sooner through BRAT", 0, async () => {
     p.lastUpdateCheck = 0;
     const first = p.checkUpdates(t), again = p.checkUpdates(t + 60000), later = p.checkUpdates(t + 300001);
     p.lastUpdateCheck = 0;
-    p.onVisibility(); // the app coming back (visible)
+    document.dispatchEvent(new Event("visibilitychange")); // the app coming back (the test window is visible)
     const onReturn = calls.length;
     delete app.plugins.plugins["obsidian42-brat"];
     const without = (p.lastUpdateCheck = 0, p.checkUpdates());

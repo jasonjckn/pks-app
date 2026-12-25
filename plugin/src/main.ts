@@ -27,13 +27,9 @@ const STREAM_TYPE = "pks-stream";
 const ALL_TYPE = "pks-all-pages";
 const STREAM_PAGE = 7;
 /* Empty-day cleanup: first run a while after startup (the phone pulls on opening Obsidian, so a
- * day edited elsewhere arrives before we judge it), then hourly to catch midnight. */
+ * day edited elsewhere arrives before we judge it), then hourly, so yesterday goes soon after midnight. */
 const CLEAN_DELAY_MS = 2 * 60 * 1000;
 const CLEAN_EVERY_MS = 60 * 60 * 1000;
-/* Today's note is judged when the app is hidden instead (Plugin.onHide), so it never gets committed empty.
- * On return it is reopened only after the app has stayed visible this long, so a quick open-and-leave
- * doesn't recreate an empty file just in time for the next commit. */
-const SHOW_DELAY_MS = 3000;
 /** BRAT checks for plugin updates only once, 60 s after Obsidian starts (fixed in BRAT); we ask it sooner and on return to the app */
 const UPDATE_CHECK_DELAY_MS = 10 * 1000;
 const UPDATE_CHECK_EVERY_MS = 5 * 60 * 1000;
@@ -776,17 +772,6 @@ class PksHierarchy extends Plugin {
   expanded = new Set<string>();
   creating = new Set<string>();
   ready = false;
-  /** tabs to reopen today's note in after onHide deleted it */
-  reopenToday: WorkspaceLeaf[] | null = null;
-  /** pending onShow, see onVisibility */
-  showTimer = 0;
-  /** tail of the hide/show queue, see dayOp */
-  dayOps: Promise<any> | null = null;
-  /** see refreshTodayState */
-  todayState: { iso: string, path: string, filled: string, untouched: boolean, exists: boolean } | null = null;
-  todayGen = 0;
-  /** the generation todayState was last written by; behind todayGen while a refresh is in flight */
-  todaySettled = 0;
   /** when checkUpdates last asked BRAT (ms) */
   lastUpdateCheck = 0;
   /** live pks-* blocks, see registerBlock */
@@ -805,11 +790,6 @@ class PksHierarchy extends Plugin {
     this.expanded = new Set(data.expanded || []);
     this.creating = new Set();
     this.ready = false;
-    this.reopenToday = null;
-    this.showTimer = 0;
-    this.dayOps = null;
-    this.todayState = null;
-    this.todayGen = 0;
 
     this.registerView(VIEW_TYPE, (leaf) => new TreeView(leaf, this));
     this.registerView(STREAM_TYPE, (leaf) => new StreamView(leaf, this));
@@ -852,10 +832,8 @@ class PksHierarchy extends Plugin {
       const clean = () => this.cleanEmptyDays().catch((e) => console.error("pks-hierarchy: empty-day cleanup", e));
       this.registerInterval(window.setTimeout(clean, CLEAN_DELAY_MS)); // clearInterval on unload also clears a timeout
       this.registerInterval(window.setInterval(clean, CLEAN_EVERY_MS));
-      this.registerDomEvent(document, "visibilitychange", () => this.onVisibility());
-      for (const ev of ["create", "modify", "delete", "rename"]) this.registerEvent(this.app.vault.on((ev as any), (f) => this.onDayFileEvent(f)));
-      this.registerInterval(window.setInterval(() => this.refreshTodayState().catch(() => {}), 60000)); // midnight
-      this.refreshTodayState().catch(() => {});
+      // iOS mostly resumes Obsidian rather than restarting it, so BRAT's startup check rarely runs
+      this.registerDomEvent(document, "visibilitychange", () => { if (document.visibilityState !== "hidden") this.checkUpdates(); });
       this.registerInterval(window.setTimeout(() => this.checkUpdates(), UPDATE_CHECK_DELAY_MS));
     });
   }
@@ -895,7 +873,6 @@ class PksHierarchy extends Plugin {
   }
 
   onunload() {
-    window.clearTimeout(this.showTimer);
     document.querySelectorAll(".pks-crumbs, .pks-synthesis").forEach((e) => e.remove());
   }
 
@@ -1051,120 +1028,29 @@ class PksHierarchy extends Plugin {
     const folder = path.split("/").slice(0, -1).join("/");
     if (folder && !this.app.vault.getAbstractFileByPath(folder)) await this.app.vault.createFolder(folder);
     const text = this.newDayText(iso, await this.templateText(cfg));
-    const file = await this.app.vault.create(path, text);
-    this.setTodayCreated(iso, path, text);
-    return file;
+    return await this.app.vault.create(path, text);
   }
 
-  /* Delete daily notes nobody wrote in (isUntouchedDay), like Roam, which never keeps an empty day.
-   * Past days go unless open in a tab. Today goes only with `withToday` (the app is leaving, so the
-   * phone is about to commit): then even an open today goes, and onShow brings it back. */
+  /* Delete past daily notes nobody wrote in (isUntouchedDay), like Roam, which never keeps an empty
+   * day. A day open in a tab stays. So does today: an untouched today is tomorrow's to delete. It
+   * may sync once as an empty note, which costs nothing where daily notes merge line by line; the
+   * code that deleted it each time the app was hidden, and reopened it on return, cost three race
+   * fixes and a blank tab for the first seconds of every visit. */
   /** returns the paths deleted */
-  async cleanEmptyDays(opts: { withToday?: boolean } = {}): Promise<string[]> {
+  async cleanEmptyDays(): Promise<string[]> {
     const cfg = await this.dailyConfig();
     const template = await this.templateText(cfg);
     const today = todayISO();
     const open = new Set(this.app.workspace.getLeavesOfType("markdown").map((l) => (l.view as MarkdownView).file?.path));
     const removed: string[] = [];
     for (const [iso, path] of this.dailyNotes(cfg)) {
-      if (iso > today || (iso === today ? !opts.withToday : open.has(path))) continue;
+      if (iso >= today || open.has(path)) continue;
       const file = this.fileAt(path);
       if (!file || !isUntouchedDay(await this.app.vault.read(file), this.newDayText(iso, template))) continue;
       await this.app.vault.delete(file);
       removed.push(path);
     }
     return removed;
-  }
-
-  /* Hide/show handlers run one at a time, in order: a hide that comes while a reopen is still
-   * creating today's file waits for it, then deletes it again. */
-  onVisibility() {
-    window.clearTimeout(this.showTimer);
-    if (document.visibilityState === "hidden") {
-      this.hideToday(); // synchronous: before iOS can freeze the app
-      this.dayOp(() => this.onHide());
-    } else {
-      this.showTimer = window.setTimeout(() => this.dayOp(() => this.onShow()), SHOW_DELAY_MS);
-      this.checkUpdates(); // iOS mostly resumes Obsidian rather than restarting it, so BRAT's startup check rarely runs
-    }
-  }
-
-  /* Whether today's note is untouched, kept current from vault events so hideToday can decide
-   * without awaiting anything. A generation number drops results of reads that a newer one replaced. */
-  async refreshTodayState() {
-    const gen = (this.todayGen = (this.todayGen || 0) + 1);
-    const cfg = await this.dailyConfig();
-    const iso = todayISO();
-    const path = this.dailyPath(iso, cfg);
-    const filled = this.newDayText(iso, await this.templateText(cfg));
-    const file = this.fileAt(path);
-    const untouched = !!file && isUntouchedDay(await this.app.vault.read(file), filled);
-    if (gen === this.todayGen) { this.todayState = { iso, path, filled, untouched, exists: !!file }; this.todaySettled = gen; }
-  }
-
-  /* createDaily knows what it just wrote, so it records today's state at once: a hide that comes
-   * before the refresh from the create event lands can still delete the new, untouched note. */
-  setTodayCreated(iso: string, path: string, filled: string) {
-    if (iso !== todayISO()) return;
-    const gen = (this.todayGen = (this.todayGen || 0) + 1);
-    this.todayState = { iso, path, filled, untouched: true, exists: true };
-    this.todaySettled = gen;
-  }
-
-  onDayFileEvent(f: TAbstractFile) {
-    const s = this.todayState;
-    const tpl = (this._dailyCfg || DAILY_DEFAULTS).template;
-    if (!s || f.path === s.path || f.path === (tpl.endsWith(".md") ? tpl : tpl + ".md")) this.refreshTodayState().catch(() => {});
-  }
-
-  /* The fast path of onHide. iOS can freeze Obsidian moments after it is hidden, and the phone's
-   * Shortcut commits right then, so the delete is started with no await before it. Open editors
-   * are checked through getViewData (it includes typing not yet saved); a day being edited in
-   * the stream is left to onHide. Returns true when it started a delete. */
-  hideToday() {
-    const s = this.todayState;
-    if (!s || s.iso !== todayISO()) return false;
-    const file = this.fileAt(s.path);
-    if (!file) return false;
-    const ws = this.app.workspace;
-    const leaves = ws.getLeavesOfType("markdown").filter((l) => (l.view as MarkdownView).file?.path === s.path);
-    // A note created since the last settled read (another plugin or a URL opened it just now, and
-    // the refresh from its create event hasn't landed) has no state yet: its open editor is all
-    // there is to judge by, so it needs one. Without this, a note opened moments before leaving
-    // was committed as an empty template, and collided with the same day made on another device.
-    const fresh = !s.exists && this.todaySettled !== this.todayGen;
-    if (fresh ? !leaves.length : !s.untouched) return false;
-    if (leaves.some((l) => !isUntouchedDay((l.view as MarkdownView).getViewData(), s.filled))) return false;
-    if (ws.getLeavesOfType(STREAM_TYPE).some((l) => (l.view as any).days?.get(s.iso)?.editing)) return false;
-    this.todayState = { ...s, untouched: false };
-    if (leaves.length) this.reopenToday = leaves;
-    this.app.vault.delete(file).catch((e) => console.error("pks-hierarchy: empty-day cleanup", e));
-    return true;
-  }
-
-  dayOp(fn: () => Promise<any>): Promise<any> {
-    const run = (this.dayOps || Promise.resolve()).then(fn).catch((e) => console.error("pks-hierarchy: empty-day cleanup", e));
-    this.dayOps = run;
-    return run;
-  }
-
-  /* Leaving the app (the phone's Shortcut commits right after): drop untouched days, today too, so
-   * an empty day never reaches git. Remember the tabs that showed today to reopen it on return. */
-  async onHide() {
-    const todayPath = this.dailyPath(todayISO(), await this.dailyConfig());
-    const leaves = this.app.workspace.getLeavesOfType("markdown").filter((l) => (l.view as MarkdownView).file?.path === todayPath);
-    const removed = await this.cleanEmptyDays({ withToday: true });
-    if (removed.includes(todayPath) && leaves.length) this.reopenToday = leaves;
-  }
-
-  async onShow() {
-    const leaves = this.reopenToday;
-    this.reopenToday = null;
-    if (!leaves) return;
-    const file = await this.createDaily(todayISO());
-    const live = new Set(this.app.workspace.getLeavesOfType("empty").concat(this.app.workspace.getLeavesOfType("markdown")));
-    const spots = leaves.filter((l) => live.has(l) && !(l.view as MarkdownView).file);
-    for (const l of spots.length ? spots : [this.app.workspace.getLeaf(false)]) await l.openFile(file);
   }
 
   /* today's note in the main area (created from the template if missing) */
