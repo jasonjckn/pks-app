@@ -83,6 +83,8 @@ breadcrumb bar to add it to Shortcuts.
 **Updates:** with BRAT installed, the plugin asks it for new releases 10 seconds after Obsidian
 starts and whenever you come back to the app (at most every 5 minutes). BRAT on its own checks only
 once, a minute after start, which a quick visit on a phone never reaches. Nothing to set up.
+A vault that syncs its own plugins can carry this one without BRAT, pinned to a commit you reviewed: both ways, and
+what each one trusts, are in [`docs/plugin-updates.md`](docs/plugin-updates.md).
 
 ## Develop
 
