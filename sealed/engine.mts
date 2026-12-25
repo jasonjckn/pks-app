@@ -26,6 +26,8 @@ export interface Options {
   /** The file system keeps the executable bit and its rename replaces an existing file. False on the phone. */
   posix: boolean;
   union?: (path: string) => boolean; compactAfter?: number;
+  /** How coarse the file system's times can be, in ms: a file changed more recently than this is read again next time. */
+  timeGrain?: number;
 }
 /** What every device of a vault must agree on, or their merges differ: daily notes keep both sides' lines. */
 export const POLICY = { union: (p: string) => p.startsWith("Daily/") };
@@ -35,7 +37,7 @@ export class WrongPassword extends Error { constructor() { super("wrong password
 const ignore = ignoreModule.default; // the function itself, under the name its types give it
 const te = new TextEncoder(), td = new TextDecoder();
 const EXT = ".sgb", KEY_FILE = "key.json", ITERATIONS = 600_000, CHECK = "sealed-key-check-v1";
-const SKIP = new Set([".git", ".trash", ".DS_Store"]);
+const SKIP = new Set([".git", ".trash", ".DS_Store"]), TIME_GRAIN = 2000;
 const missing = (e: unknown) => ["ENOENT", "ENOTDIR"].includes((e as { code?: string }).code ?? "");
 const oidOf = (v: string) => v.slice(0, 40), isExec = (v?: string) => !!v && v.length > 40;
 const entry = (oid: string, exec: boolean) => (exec ? `${oid}*` : oid);
@@ -369,11 +371,22 @@ export class SealedRepo {
   private async scan(was: Tree | null): Promise<Tree> {
     type Found = { p: string; oid: string; exec: boolean; changed: Uint8Array | null };
     const out: Tree = new Map(), rules = new IgnoreRules(), { dir, sealed, gitdir, posix } = this.o;
+    // As git's index does: a file with the size and times it had when it was last read is that content still, and isn't
+    // read. Only once it has been quiet for longer than the times are coarse, or a write just after the read could
+    // leave them as they were. Without history there is no saying its content was ever stored, so everything is read.
+    const before = was ? await this.seen() : "", seen = (before ? JSON.parse(before) : {}) as Record<string, [mark: string, oid: string]>;
+    const next: typeof seen = {}, quiet = Date.now() - (this.o.timeGrain ?? TIME_GRAIN);
     const read = async (p: string, file: string): Promise<Found> => {
-      const data = await this.p.readFile(file) as Uint8Array, old = was?.get(p), { oid } = await git.hashBlob({ object: data });
-      return { p, oid, exec: posix ? !!((await this.p.stat(file)).mode & 0o100) : isExec(old), changed: old && oidOf(old) === oid ? null : data };
+      // a phone that can't say a file's times reads the file, as every sync did before there was a record
+      const s = await this.p.stat(file).catch((e) => { if (posix) throw e; return null; });
+      const mark = s && `${s.size} ${s.mtimeMs} ${s.ctimeMs}`, old = was?.get(p), hit = seen[p];
+      const exec = s && posix ? !!(s.mode & 0o100) : isExec(old);
+      if (mark && hit?.[0] === mark) { next[p] = hit; return { p, oid: hit[1], exec, changed: null }; }
+      const data = await this.p.readFile(file) as Uint8Array, { oid } = await git.hashBlob({ object: data });
+      if (s && mark && Math.max(s.mtimeMs, s.ctimeMs) < quiet) next[p] = [mark, oid];
+      return { p, oid, exec, changed: old && oidOf(old) === oid ? null : data };
     };
-    // side by side: on a phone each call into the system takes milliseconds, and a sync reads every note
+    // side by side: on a phone each call into the system takes milliseconds, and a sync looks at every note
     const go = async (at: string): Promise<Found[]> => {
       const own = await this.readOr(path.join(dir, at, ".gitignore"), null);
       if (own) rules.add(at, td.decode(own));
@@ -389,7 +402,16 @@ export class SealedRepo {
       if (f.changed) await git.writeBlob({ ...this.g, blob: f.changed });
       out.set(f.p, entry(f.oid, f.exec));
     }
+    // after the objects: what it says was read is stored
+    const body = JSON.stringify(next);
+    if (was && body !== before) await this.p.writeFile(this.seenFile, `${(await git.hashBlob({ object: te.encode(body) })).oid}\n${body}`);
     return out;
+  }
+  private get seenFile() { return path.join(this.o.gitdir, "seen.json"); }
+  /** The last scan's record, or nothing when it is missing or was cut short: then every file is read. */
+  private async seen(): Promise<string> {
+    const raw = await this.readOr(this.seenFile, null), text = raw ? td.decode(raw) : "", body = text.slice(41);
+    return raw && (await git.hashBlob({ object: te.encode(body) })).oid === text.slice(0, 40) ? body : "";
   }
   /** Writes what differs, but never over a file changed since the scan. True when everything was written. */
   private async checkout(disk: Tree, want: Tree, rep: Report): Promise<boolean> {

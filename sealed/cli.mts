@@ -11,9 +11,19 @@
  *
  * init  makes a random 160-bit password, stores it in the macOS keychain (item `pks-sealed`) and
  *       writes sealed/key.json. Refuses when either exists. It never prints the password.
- * sync  keeps the vault in step with its upstream, by the timer and leave rules, budget and exit codes
- *       of sync/sync.mts (read them there). One difference: any incoming change commits what is
- *       uncommitted, because the engine merges commits, not folders.
+ * sync  keeps the vault in step with its upstream, in one of two modes:
+ *       - Timer (no --leave), for a run every minute or so: skips the run when a file changed less
+ *         than --quiet s ago (default 60); seals what is unsealed when an incoming change needs it
+ *         (the engine merges commits, not folders) or when the newest change is --commit-after s old
+ *         (default 600, a net for a dead "left" signal); pulls; pushes.
+ *       - Leave (--leave), when the user has left: waits until nothing changed in the last --settle s
+ *         (default 3; autosave), at most 10 s, then seals everything, pulls and pushes. With nothing
+ *         to send it exits 0 without touching the network.
+ *       A file's change time is its ctime (lstat), or for one that is gone, the ctime of its nearest
+ *       existing directory; not mtime, which a rename or a copied-in file keeps from before and a
+ *       deletion doesn't have. --timeout (default 20 s) is the budget for the whole run: each network
+ *       call gets what is left of it, and a run out of budget exits 1, keeping what it sealed for the
+ *       next run. --now (for tests) sets what the clock reads when the run starts; it still advances.
  *       --mirror: afterwards, copies the last synced state, readable, into DIR (a clone made for this)
  *       and pushes it to that branch. A mirror failure is reported and retried next run, and changes
  *       neither the encrypted sync nor the exit status.
@@ -27,12 +37,53 @@ import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { newestChange, parseArgs as syncArgs, type Args } from "../sync/sync.mts";
 import { createKey, openKey, POLICY, SealedRepo, type Report } from "./engine.mts";
 
 class Exit extends Error {
   code: number;
   constructor(code: number, message: string) { super(message); this.code = code; }
+}
+
+export type Args = { vault: string, leave: boolean, settle: number, quiet: number, commitAfter: number, timeout: number, now: number | null };
+
+/** The arguments of `sync`, once `take` has removed the ones with text values. */
+export function parseArgs(argv: string[]): Args {
+  const a: Args = { vault: "", leave: false, settle: 3, quiet: 60, commitAfter: 600, timeout: 20, now: null };
+  const secs = (k: string, v: string | undefined): number => {
+    const n = Number(v);
+    if (v === undefined || v === "" || !Number.isFinite(n) || n < 0) throw new Error(`${k} needs a number of seconds, got ${v}`);
+    return n;
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const k = argv[i];
+    if (k === "--vault") a.vault = argv[++i] ?? "";
+    else if (k === "--leave") a.leave = true;
+    else if (k === "--settle") a.settle = secs(k, argv[++i]);
+    else if (k === "--quiet") a.quiet = secs(k, argv[++i]);
+    else if (k === "--commit-after") a.commitAfter = secs(k, argv[++i]);
+    else if (k === "--timeout") a.timeout = secs(k, argv[++i]);
+    else if (k === "--now") {
+      const v = argv[++i], t = Date.parse(v ?? "");
+      if (Number.isNaN(t)) throw new Error(`--now needs an ISO time, got ${v}`);
+      a.now = t;
+    } else throw new Error(`unknown argument ${k}`);
+  }
+  if (!a.vault) throw new Error("--vault DIR is required");
+  return a;
+}
+
+/** Newest change time (ms) among `paths` under `root`: a path's ctime, or for a path that is gone,
+ * its nearest existing directory's (a deletion or rename changes that directory's ctime). */
+export function newestChange(root: string, paths: string[]): number {
+  let newest = -Infinity;
+  for (const p of paths) {
+    let at = path.join(root, p);
+    for (;;) {
+      try { newest = Math.max(newest, fs.lstatSync(at).ctimeMs); break; }
+      catch { const up = path.dirname(at); if (up === at || !up.startsWith(root)) break; at = up; }
+    }
+  }
+  return newest;
 }
 const ITEM = "pks-sealed", ENV = "PKS_SEALED_PASSWORD";
 const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_EDITOR: "true", GIT_SEQUENCE_EDITOR: "true" };
@@ -198,7 +249,7 @@ async function openRepo(url: string, dir: string): Promise<void> {
   console.log(`opened ${dir}; after editing: node sealed/cli.mts sync --vault ${dir} --leave`);
 }
 
-/** Takes `--name value` pairs out of argv; what is left goes to sync.mts's parser. */
+/** Takes `--name value` pairs out of argv; what is left goes to `parseArgs`. */
 function take(argv: string[], names: string[]): Record<string, string> {
   const out: Record<string, string> = {};
   for (const n of names) {
@@ -215,7 +266,7 @@ async function main(argv: string[]): Promise<number> {
   try {
     if (cmd === "sync") {
       const o = take(argv, ["--message", "--mirror", "--mirror-branch"]);
-      const a: SyncArgs = { ...syncArgs(argv), message: o.message ?? "edit", mirror: o.mirror ?? "", mirrorBranch: o["mirror-branch"] ?? "" };
+      const a: SyncArgs = { ...parseArgs(argv), message: o.message ?? "edit", mirror: o.mirror ?? "", mirrorBranch: o["mirror-branch"] ?? "" };
       a.vault = path.resolve(a.vault);
       const until = Date.now() + a.timeout * 1000;
       let code = 0;

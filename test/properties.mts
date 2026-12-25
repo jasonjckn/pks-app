@@ -1,17 +1,14 @@
 /* Property-based tests (fast-check): each states a rule that must hold for every input, and
  * fast-check tries hundreds of generated ones, shrinking any failure to the smallest input that
- * still breaks it. test/unit.mts loads this after building dist/main.js, so `_core` is what the
- * phone runs. A failure prints its seed; rerun with FC_SEED=<seed> to replay it.
+ * still breaks it. A failure prints its seed; rerun with FC_SEED=<seed> to replay it.
  * New properties: add a named `test(...)` with `prop(...)`. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import * as fc from "fast-check";
-import { loadCore } from "../scripts/plugin-core.mts";
+import * as core from "../plugin/src/core.ts";
 import * as rem from "../reminders/reminders.mts";
 
-const root = path.resolve(import.meta.dirname, "..");
-const core = loadCore(root, path.join(root, "dist/main.js"));
 const seed = process.env.FC_SEED ? Number(process.env.FC_SEED) : undefined;
 /** fc.assert with this file's settings (replayable seed) */
 async function prop<A extends fc.Arbitrary<any>[]>(arbs: [...A], check: (...args: { [K in keyof A]: A[K] extends fc.Arbitrary<infer U> ? U : never }) => void, numRuns = 200) {
@@ -57,13 +54,6 @@ test("prop: parseLinkValues keeps the page name of any link form, in order", asy
 });
 
 /* ---- tasks and due dates ---- */
-test("prop: the plugin's taskDue and the reminders' parseDue agree on every text", async () => {
-  const word = fc.oneof(line, isoDate.map((d) => `due: ${d}`), fc.tuple(isoDate, hhmm).map(([d, t]) => `due: ${d} ${t}`), fc.constantFrom("due:", "due: 2026-02-31", "due: 2026-01-05 24:00", "DUE: 2026-01-05"));
-  await prop([fc.array(word, { maxLength: 4 })], (words) => {
-    const text = words.join(" ");
-    assert.deepStrictEqual(core.taskDue(text), rem.parseDue(text));
-  }, 500);
-});
 test("prop: a due date and time written on a task reads back the same", async () => {
   await prop([line, isoDate, fc.option(hhmm)], (text, date, time) => {
     const d = core.taskDue(`${text} due: ${date}${time ? " " + time : ""}`);

@@ -9,14 +9,14 @@
   "scripts": {
     "build": "node scripts/build.mts",
     "typecheck": "node scripts/typecheck.mts",
-    "test": "node --test-reporter=spec test/unit.mts && node --test-reporter=spec test/sync.mts && node --test-reporter=spec test/sealed.mts",
+    "test": "node --test-reporter=spec test/unit.mts && node --test-reporter=spec test/sealed.mts",
     "sealed-scenarios": "node test/sealed/scenarios.mts --seeds 60 && node test/sealed/scenarios.mts --control",
     "e2e": "node scripts/e2e-parallel.mts",
     "e2e:serial": "node --test-reporter=spec test/e2e.mts",
     "media-selftest": "node --test-reporter=spec media/selftest.mts",
     "privacy": "node scripts/privacy-scan.mts",
     "new-vault": "node scripts/new-vault.mts",
-    "coverage": "node --experimental-test-coverage --test-coverage-exclude=test/** --test-coverage-exclude=node_modules/** --test-reporter=spec test/unit.mts && node --experimental-test-coverage --test-coverage-exclude=test/** --test-coverage-exclude=node_modules/** --test-reporter=spec test/sync.mts"
+    "coverage": "node --experimental-test-coverage --test-coverage-exclude=test/** --test-coverage-exclude=node_modules/** --test-reporter=spec test/unit.mts"
   },
   "dependencies": {
     "isomorphic-git": "1.45.16",

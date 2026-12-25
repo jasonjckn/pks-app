@@ -3,8 +3,7 @@
 /*
  * Contents (search for the § number to jump):
  *   §1 Constants and settings
- *   §2 Pure helpers, unit-tested: 2.1 graph/dates/options · 2.2 daily stream · 2.3 task edits ·
- *      2.4 name collisions · 2.5 shortcuts + all pages · 2.6 synthesis files
+ *   §2 Pure helpers, unit-tested: in core.ts, which the vault scripts and the reminders also import
  *   §3 Modals (page picker, text prompt, name-collision prompt)
  *   §4 Tree view: top area (pinned rows, Shortcuts), hierarchy rows, indent guides, long-press
  *   §5 Daily stream view
@@ -18,7 +17,7 @@
  * New code goes in the matching section; a new feature that fits none gets its own § here.
  */
 import { App, Platform, Plugin, ItemView, Menu, Modal, FuzzySuggestModal, Notice, MarkdownView, MarkdownRenderer, MarkdownRenderChild, Component, TFile, setIcon, getLinkpath, prepareFuzzySearch, renderMatches, moment as obsidianMoment } from "obsidian";
-import type { WorkspaceLeaf, TAbstractFile, MarkdownPostProcessorContext } from "obsidian";
+import type { WorkspaceLeaf, TAbstractFile, MarkdownPostProcessorContext, Editor, MarkdownFileInfo, ViewStateResult } from "obsidian";
 /* obsidian.d.ts types `moment` as the module namespace, which TypeScript won't let you call; it is the moment() function. */
 const moment = obsidianMoment as unknown as typeof import("moment");
 
@@ -28,20 +27,12 @@ const STREAM_TYPE = "pks-stream";
 const ALL_TYPE = "pks-all-pages";
 const STREAM_PAGE = 7;
 /* Empty-day cleanup: first run a while after startup (the phone pulls on opening Obsidian, so a
- * day edited elsewhere arrives before we judge it), then hourly to catch midnight. */
+ * day edited elsewhere arrives before we judge it), then hourly, so yesterday goes soon after midnight. */
 const CLEAN_DELAY_MS = 2 * 60 * 1000;
 const CLEAN_EVERY_MS = 60 * 60 * 1000;
-/* Today's note is judged when the app is hidden instead (Plugin.onHide), so it never gets committed empty.
- * On return it is reopened only after the app has stayed visible this long, so a quick open-and-leave
- * doesn't recreate an empty file just in time for the next commit. */
-const SHOW_DELAY_MS = 3000;
 /** BRAT checks for plugin updates only once, 60 s after Obsidian starts (fixed in BRAT); we ask it sooner and on return to the app */
 const UPDATE_CHECK_DELAY_MS = 10 * 1000;
 const UPDATE_CHECK_EVERY_MS = 5 * 60 * 1000;
-/* What counts as a note: any markdown file except these top-level folders and root files.
- * Pages = notes minus the daily-notes folder (read from .obsidian/daily-notes.json). */
-const SKIP_FOLDERS = ["Templates", "_attachments", ".trash"];
-const SKIP_ROOT_FILES = ["CLAUDE.md", "README.md"];
 /** Fallback when .obsidian/daily-notes.json is missing or incomplete. */
 const DAILY_DEFAULTS = { folder: "Daily", format: "YYYY-MM-DD", template: "Templates/Daily" };
 const DEFAULTS = {
@@ -54,469 +45,19 @@ const DEFAULTS = {
 };
 /** DEFAULTS merged with the plugin's data.json */
 type Settings = typeof DEFAULTS & { rootInit?: boolean };
-const DATE_KEY = /(deadline|due|hearing)/i;
 
-/* ==================== §2 Pure helpers (no Obsidian calls; unit-tested via _core) ==================== */
-/* ---- §2.1 hierarchy graph, dates, options ---- */
-/** anything with a name, for collision checks */
-export type NameEntry = { path: string, name: string, aliases: string[] };
-export type PageInfo = NameEntry & { type: string, parents: string[], starred?: boolean, mtime?: number, frontmatter?: Record<string, any> };
-/** what the hierarchy graph needs of a page */
-export type GraphNode = Pick<PageInfo, "path" | "name" | "type" | "parents" | "starred">;
-/** sig changes when anything drawn changes */
-export type Graph<T extends GraphNode = GraphNode> = { byPath: Map<string, T>, children: Map<string, string[]>, roots: string[], sig: string };
-/** one dated frontmatter key, for Due soon */
-export type DueEntry = { date: string, key: string, path: string, name: string, inDays: number };
-/** a task's due date and time; text = the task without its due part */
-export type TaskDue = { date: string, time: string, text: string };
-/* Backlinks panel (core + Roam Backlinks): a match whose text is a `parent:` property line is
- * hierarchy, not a mention — the breadcrumb/children UI already shows it. */
-function isParentMatch(text: string | null | undefined): boolean { return /^\s*parent(\.\d+)?:\s/.test(text || ""); }
-
-/** frontmatter link value(s) (`[[A|alias]]`, `B`, a list) -> page names */
-function parseLinkValues(value: unknown): string[] {
-  if (value == null) return [];
-  const list = Array.isArray(value) ? value : [value];
-  const out: string[] = [];
-  for (let v of list) {
-    if (typeof v !== "string") continue;
-    v = v.trim();
-    if (!v) continue;
-    const m = v.match(/^\[\[([^\]]+)\]\]$/);
-    let inner = m ? m[1] : v;
-    inner = inner.split("|")[0].split("#")[0].trim();
-    if (inner) out.push(inner);
-  }
-  return out;
-}
-
-/* pages: [{path, name, type, parents:[path]}]  ->  {byPath, children: Map, roots: [path], sig}
- * sig changes exactly when something the Tree or breadcrumbs draw changes (pages, names,
- * parents, type ordering, stars), so views can skip redrawing when it is the same. */
-function buildGraph<T extends GraphNode>(pages: T[]): Graph<T> {
-  const byPath = new Map(pages.map((p) => [p.path, p]));
-  const children: Map<string, string[]> = new Map();
-  const roots: string[] = [];
-  for (const p of pages) {
-    const valid = p.parents.filter((q) => q !== p.path && byPath.has(q));
-    if (!valid.length) roots.push(p.path);
-    for (const q of valid) {
-      let kids = children.get(q);
-      if (!kids) children.set(q, (kids = []));
-      kids.push(p.path);
-    }
-  }
-  const sortKey = (path: string) => {
-    const p = byPath.get(path)!; // every path sorted here came from byPath
-    return (p.type === "hub" ? "0" : "1") + p.name.toLowerCase();
-  };
-  for (const list of children.values()) list.sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
-  roots.sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
-  const sig = JSON.stringify([...pages].sort((a, b) => (a.path < b.path ? -1 : 1)).map((p) => [p.path, p.parents, p.type, !!p.starred]));
-  return { byPath, children, roots, sig };
-}
-
-/* first-parent chain from a root down to path (excluding path); cycle-safe */
-function ancestorChain(path: string, byPath: Graph["byPath"]): string[] {
-  const chain: string[] = [];
-  const seen = new Set([path]);
-  let cur = byPath.get(path);
-  while (cur) {
-    const next = cur.parents.find((q) => byPath.has(q));
-    if (!next || seen.has(next)) break;
-    seen.add(next);
-    chain.unshift(next);
-    cur = byPath.get(next);
-  }
-  return chain;
-}
-
-function descendants(path: string, children: Graph["children"]): Set<string> {
-  const out = new Set<string>();
-  const stack = [path];
-  while (stack.length) {
-    const cur = stack.pop()!;
-    for (const c of children.get(cur) || []) if (!out.has(c)) { out.add(c); stack.push(c); }
-  }
-  return out;
-}
-
-/** `key: value` lines of a pks-* block -> {key: value} (keys lowercased) */
-function parseOptions(source: string | null | undefined): Record<string, string> {
-  const opts: Record<string, string> = {};
-  for (const line of (source || "").split("\n")) {
-    const m = line.match(/^\s*([\w-]+)\s*:\s*(.*?)\s*$/);
-    if (m) opts[m[1].toLowerCase()] = m[2];
-  }
-  return opts;
-}
-
-function toISODate(v: unknown): string | null {
-  if (v instanceof Date && !isNaN(v.getTime())) return v.toISOString().slice(0, 10);
-  if (typeof v === "string") { const m = v.match(/^(\d{4}-\d{2}-\d{2})/); if (m) return m[1]; }
-  return null;
-}
-
-function todayISO(now?: Date): string {
-  const d = now || new Date();
-  const off = d.getTimezoneOffset() * 60000;
-  return new Date(d.getTime() - off).toISOString().slice(0, 10);
-}
-
-/** days from ISO date a to ISO date b */
-function dayDiff(a: string, b: string): number {
-  return Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 86400000);
-}
-
-/* entries: [{path, name, frontmatter}] -> [{date, key, path, name, inDays}] */
-function collectDue(entries: Pick<PageInfo, "path" | "name" | "frontmatter">[], today: string, days: number): DueEntry[] {
-  const out: DueEntry[] = [];
-  for (const e of entries) {
-    const fm = e.frontmatter || {};
-    if (String(fm.status || "").toLowerCase() === "done") continue;
-    for (const k of Object.keys(fm)) {
-      if (!DATE_KEY.test(k)) continue;
-      const d = toISODate(fm[k]);
-      if (!d) continue;
-      const inDays = dayDiff(today, d);
-      if (inDays >= -7 && inDays <= days) out.push({ date: d, key: k, path: e.path, name: e.name, inDays });
-    }
-  }
-  out.sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
-  return out;
-}
-
-function sanitizeName(name: string): string {
-  return name.replace(/[\\/:*?"<>|#^[\]]/g, " ").replace(/\s+/g, " ").trim();
-}
-
-function randomId() {
-  return Math.random().toString(36).slice(2, 8);
-}
-
-/* ---- §2.2 daily stream ---- */
-function shortDay(iso: string): string {
-  const [y, m, d] = iso.split("-").map(Number);
-  return ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1] + " " + d;
-}
+/* ==================== §2 Pure helpers: core.ts (no Obsidian calls; unit-tested) ==================== */
+import { isNotePath, isParentMatch, parseLinkValues, buildGraph, ancestorChain, descendants, parseOptions, toISODate, todayISO, dayDiff, collectDue, sanitizeName, randomId, shortDay, splitFrontmatter, fillTemplate, streamDays, isUntouchedDay, caretOffset, taskText, setTaskText, taskDue, findTaskLine, norm, aliasList, splitQualified, qualifiedName, findNameMatches, findCollisions, isStarred, shortcutList, filterPages, relTime, parseSynthesis, synthesisFingerprint, synthesisDrift } from "./core.ts";
+import type { PageInfo, NameEntry, GraphNode, Graph, DueEntry, TaskDue, TextMatch, Matcher, PageHit, Synthesis, SynthNote, SynthOptions } from "./core.ts";
+export type * from "./core.ts";
 
 const sleep = (ms: number) => new Promise<void>((done) => window.setTimeout(done, ms));
-
-/* "---\nfm\n---\nbody" -> {fm: "---\nfm\n---\n", body, offset: lines before body} */
-function splitFrontmatter(text: string | null | undefined): { fm: string, body: string, offset: number } {
-  const m = (text || "").match(/^---\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(\r?\n|$)/); // empty frontmatter too
-  if (!m) return { fm: "", body: text || "", offset: 0 };
-  return { fm: m[0], body: (text || "").slice(m[0].length), offset: m[0].split("\n").length - 1 };
-}
-
-/* core-Templates style: {{date}}, {{date:FMT}}, {{time}}, {{time:FMT}}, {{title}}; fmt(f) formats the note's date */
-function fillTemplate(tpl: string | null | undefined, title: string, fmt: (format: string) => string): string {
-  return (tpl || "")
-    .replace(/{{\s*date\s*(?::\s*([^}]+?))?\s*}}/gi, (_, f) => fmt(f || "YYYY-MM-DD"))
-    .replace(/{{\s*time\s*(?::\s*([^}]+?))?\s*}}/gi, (_, f) => fmt(f || "HH:mm"))
-    .replace(/{{\s*title\s*}}/gi, title);
-}
-
-/* ISO dates of existing daily notes, newest first, never after today; today always first */
-function streamDays(isoDates: (string | null)[], today: string): string[] {
-  const set = new Set(isoDates.filter((d): d is string => !!d && d < today));
-  return [today, ...[...set].sort().reverse()];
-}
-
-/* Roam keeps no empty days: a daily note is "untouched" while its text is still exactly what the
- * template made for that day (`filled`), ignoring trailing whitespace. Any typed character keeps it. */
-function isUntouchedDay(text: string, filled: string) {
-  const norm = (s: string) => (s || "").replace(/[ \t]+$/gm, "").replace(/\s+$/, "");
-  return norm(text) === norm(filled);
-}
-
-/* where to drop the caret when a day opens for editing: end of the first section's text (Journal) */
-function caretOffset(body: string): number {
-  const h = body.search(/^#{1,6} /m);
-  if (h < 0) return body.replace(/\s+$/, "").length;
-  const lineEnd = body.indexOf("\n", h);
-  if (lineEnd < 0) return body.length;
-  const next = body.slice(lineEnd + 1).search(/^#{1,6} /m);
-  const end = next < 0 ? body.length : lineEnd + 1 + next;
-  return lineEnd + 1 + body.slice(lineEnd + 1, end).replace(/\n\s*$/, "").length;
-}
-
-/* ---- §2.3 inline task edits ---- */
-const TASK_RE = /^(\s*[-*+]\s+\[(.)\]\s?)(.*)$/;
-/* the editable text of a task line (everything after "- [ ] "), or null if it isn't a task */
-function taskText(line: string | null | undefined): string | null { const m = TASK_RE.exec(line || ""); return m ? m[3] : null; }
-/* same line with new text; indentation, bullet and checkbox state kept; newlines folded to spaces */
-function setTaskText(line: string | null | undefined, text: string): string | null {
-  const m = TASK_RE.exec(line || "");
-  if (!m) return null;
-  const clean = String(text).replace(/\s*\n\s*/g, " ").trim();
-  return m[1].replace(/\s?$/, " ") + clean;
-}
-/* A task's due date: `due: YYYY-MM-DD` with an optional ` HH:MM` (America/Los_Angeles, default 09:00).
- * The same syntax a vault's reminders script parses, so a task shown here alerts the same way.
-*/
-const TASK_DUE_RE = /(?:^|\s)due:\s*(\d{4}-\d{2}-\d{2})(?:\s+(\d{1,2}):(\d{2}))?(?=\s|$)/i;
-function taskDue(text: string): TaskDue | null {
-  const m = TASK_DUE_RE.exec(text || "");
-  if (!m) return null;
-  const [y, mo, d] = m[1].split("-").map(Number), dt = new Date(Date.UTC(y, mo - 1, d));
-  if (dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null; // rejects 2026-02-31
-  const h = m[2] == null ? 9 : Number(m[2]), mi = m[3] == null ? 0 : Number(m[3]);
-  if (h > 23 || mi > 59) return null;
-  const time = `${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}`;
-  const rest = (text.slice(0, m.index) + " " + text.slice(m.index + m[0].length)).replace(/\s+/g, " ").trim();
-  return { date: m[1], time, text: rest };
-}
-/* where the task now lives: the remembered line if unchanged, else the nearest identical line, else -1 */
-function findTaskLine(lines: string[], idx: number, original: string): number {
-  if (lines[idx] === original) return idx;
-  let best = -1;
-  lines.forEach((l, i) => { if (l === original && (best < 0 || Math.abs(i - idx) < Math.abs(best - idx))) best = i; });
-  return best;
-}
-
-/* ---- §2.4 name collisions ---- */
-const norm = (s: unknown) => String(s || "").trim().toLowerCase();
-
-function aliasList(v: unknown): string[] {
-  if (v == null) return [];
-  return (Array.isArray(v) ? v : [v]).filter((a) => typeof a === "string" && a.trim()).map((a) => a.trim());
-}
-
-/* "Mercury (bank)" -> {base: "Mercury", qualifier: "bank"}; unqualified -> qualifier null */
-function splitQualified(name: string): { base: string, qualifier: string | null } {
-  const m = String(name).match(/^(.*\S)\s+\(([^()]+)\)$/);
-  return m ? { base: m[1], qualifier: m[2] } : { base: String(name), qualifier: null };
-}
-
-function qualifiedName(base: string, qualifier: string | null | undefined): string {
-  return qualifier && qualifier.trim() ? `${base} (${qualifier.trim()})` : base;
-}
-
-/* pages: [{path, name, aliases:[]}] -> pages whose name or an alias equals name (case-insensitive) */
-function findNameMatches<T extends NameEntry>(name: string, pages: T[], exceptPath?: string): (T & { via: string })[] {
-  const k = norm(name);
-  const out: (T & { via: string })[] = [];
-  for (const p of pages) {
-    if (p.path === exceptPath) continue;
-    const via = norm(p.name) === k ? "name" : (p.aliases || []).some((a) => norm(a) === k) ? "alias" : null;
-    if (via) out.push(Object.assign({}, p, { via }));
-  }
-  return out;
-}
-
-/* Two pages may share an alias only as Wikipedia-style siblings: "Mercury (bank)" and
-   "Mercury (planet)" both with alias Mercury, and no page actually named Mercury.
-   Returns [{key, names}] for every other shared name/alias. */
-function findCollisions(pages: Pick<NameEntry, "name" | "aliases">[]): { key: string, names: string[] }[] {
-  const byKey: Map<string, Pick<NameEntry, "name" | "aliases">[]> = new Map();
-  for (const p of pages) {
-    const keys = new Set([norm(p.name), ...(p.aliases || []).map(norm)]);
-    for (const k of keys) { let l = byKey.get(k); if (!l) byKey.set(k, (l = [])); l.push(p); }
-  }
-  const out: { key: string, names: string[] }[] = [];
-  for (const [k, list] of byKey) {
-    if (list.length < 2) continue;
-    const siblings = list.every((p) => { const q = splitQualified(p.name); return q.qualifier && norm(q.base) === k; });
-    if (!siblings) out.push({ key: k, names: list.map((p) => p.name) });
-  }
-  return out;
-}
-
-/* ---- §2.5 shortcuts + all pages ---- */
-/* A page is a shortcut when its frontmatter says `starred: true`. Kept in the note itself so it
-   syncs through git and survives renames (Obsidian moves frontmatter with the file). */
-function isStarred(fm: Record<string, any> | null | undefined): boolean {
-  const v = fm && fm.starred;
-  return v === true || (typeof v === "string" && /^(true|yes)$/i.test(v.trim()));
-}
-
-/* starred pages, A–Z */
-function shortcutList<T extends { name: string, starred?: boolean }>(pages: T[]): T[] {
-  return pages.filter((p) => p.starred).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
-}
-
-/** one search over one string, Obsidian's SearchResult shape: higher score is better; matches are
- * [start, end) ranges to highlight */
-export type TextMatch = { score: number, matches: [number, number][] };
-/** query -> search of one string (Obsidian's prepareFuzzySearch has this shape) */
-export type Matcher = (query: string) => (text: string) => TextMatch | null;
-/** where a filtered page matched: its name, or the alias shown beside it */
-export type PageHit = { text: string, alias: boolean, matches: [number, number][] };
-
-/** every word of the query appears in the text (any case); used outside Obsidian (tests) */
-const wordMatcher: Matcher = (query) => {
-  const words = norm(query).split(/\s+/).filter(Boolean);
-  return (text) => {
-    const t = text.toLowerCase(), matches: [number, number][] = [];
-    for (const w of words) { const i = t.indexOf(w); if (i < 0) return null; matches.push([i, i + w.length]); }
-    return { score: 0, matches: matches.sort((a, b) => a[0] - b[0]) };
-  };
-};
-
-/* All pages: pages whose name or an alias matches the query (`match`: Obsidian's fuzzy search in the
-   app), best match first, then newest edit; no query = every page, newest edit first. Each page
-   comes with `hit`, what matched (the name wins a tie with an alias), for highlighting.
-   pages: [{name, aliases, mtime, unfiled}] */
-function filterPages<T extends { name: string, aliases?: string[], mtime?: number, unfiled?: boolean }>(pages: T[], query: string, unfiledOnly?: boolean, match: Matcher = wordMatcher): (T & { hit: PageHit | null })[] {
-  const q = query.trim();
-  const search = q ? match(q) : null;
-  const out: (T & { hit: PageHit | null, score: number })[] = [];
-  for (const p of pages) {
-    if (unfiledOnly && !p.unfiled) continue;
-    if (!search) { out.push(Object.assign({}, p, { hit: null, score: 0 })); continue; }
-    let best: (PageHit & { score: number }) | null = null;
-    for (const [text, alias] of [[p.name, false], ...(p.aliases || []).map((a) => [a, true])] as [string, boolean][]) {
-      const r = search(text);
-      if (r && (!best || r.score > best.score)) best = { text, alias, matches: r.matches, score: r.score };
-    }
-    if (best) out.push(Object.assign({}, p, { hit: { text: best.text, alias: best.alias, matches: best.matches }, score: best.score }));
-  }
-  out.sort((a, b) => b.score - a.score || (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name));
-  return out.map(({ score: _, ...rest }) => rest as unknown as T & { hit: PageHit | null });
-}
-
-/* "just now", "5m ago", "3h ago", "yesterday", "4d ago", then a date */
-function relTime(ms: number, now?: number): string {
-  const s = Math.max(0, ((now || Date.now()) - ms) / 1000);
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  const d = Math.floor(s / 86400);
-  if (d === 1) return "yesterday";
-  if (d < 7) return `${d}d ago`;
-  return new Date(ms).toISOString().slice(0, 10);
-}
-
-/* ---- §2.6 synthesis files ----
-   A page's synthesis is written by an agent (Claude) into `<synthesisFolder>/<page name>.md` and
-   shown read-only at the bottom of the page (§7.14). Its frontmatter says when it was written
-   (`updated`) and from which notes: `inputs`, a block list of `"<vault path>#<fingerprint>"`, the
-   fingerprint covering only that note's bullets that link to the page (see synthesisFingerprint).
-   The body is Markdown. These helpers are shared with pks-app's check-vault and
-   synthesis-inputs scripts, so the panel, the check and the agent all agree on what changed. */
-export type Synthesis = { updated: string, inputs: string[], hashes: Record<string, string>, body: string };
-function parseSynthesis(text: string): Synthesis {
-  const { fm, body } = splitFrontmatter(text);
-  const unquote = (v: string) => v.trim().replace(/^(["'])(.*)\1$/, "$2");
-  let updated = "";
-  const inputs: string[] = [], hashes: Record<string, string> = {};
-  let inList = false;
-  for (const line of fm.split(/\r?\n/)) {
-    const key = /^([A-Za-z_][\w-]*):(.*)$/.exec(line);
-    if (key) { inList = key[1] === "inputs"; if (key[1] === "updated") updated = unquote(key[2]); continue; }
-    const item = inList ? /^\s*-\s+(.+)$/.exec(line) : null;
-    if (!item) continue;
-    const v = unquote(item[1]), h = /^(.*)#([0-9a-f]{8})$/.exec(v); // note names can't contain #
-    const p = h ? h[1] : v;
-    inputs.push(p);
-    if (h) hashes[p] = h[2];
-  }
-  return { updated, inputs, hashes, body: body.trim() };
-}
-
-/** [[link]] targets in a note's body (not frontmatter, embeds or code) with the line index and the
- * `## ` heading each sits under ("" before any). */
-function bodyLinks(text: string): { target: string, heading: string, line: number }[] {
-  const lines = splitFrontmatter(text).body.split(/\r?\n/);
-  const out: { target: string, heading: string, line: number }[] = [];
-  let heading = "", fence = false;
-  lines.forEach((l, i) => {
-    if (/^\s*(```|~~~)/.test(l)) { fence = !fence; return; }
-    if (fence) return;
-    const h = /^##\s+(.*?)\s*$/.exec(l);
-    if (h) { heading = h[1]; return; }
-    for (const m of l.matchAll(/(!?)\[\[([^\]|#\n]+)/g)) if (!m[1]) out.push({ target: m[2].trim(), heading, line: i });
-  });
-  return out;
-}
-
-/** The parts of a note that link to `target`: each linking line, and for a list item its children
- * (the lines after it indented deeper, up to a blank line). */
-function linkingBlocks(text: string, target: string): string[] {
-  const lines = splitFrontmatter(text).body.split(/\r?\n/).map((l) => l.replace(/\s+$/, ""));
-  const hits = new Set(bodyLinks(text).filter((l) => l.target === target).map((l) => l.line));
-  const indent = (l: string) => (/^\s*/.exec(l) || [""])[0].replace(/\t/g, "    ").length;
-  const out: string[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (!hits.has(i)) continue;
-    const block = [lines[i]];
-    if (/^\s*([-*+]|\d+[.)])\s/.test(lines[i])) {
-      const d = indent(lines[i]);
-      while (i + 1 < lines.length && lines[i + 1].trim() && indent(lines[i + 1]) > d) block.push(lines[++i]);
-    }
-    out.push(block.join("\n"));
-  }
-  return out;
-}
-
-/** 8-hex FNV-1a hash of what a note says about `target` (its linkingBlocks): changes exactly when
- * those bullets change, not when the rest of the note does. */
-function synthesisFingerprint(text: string, target: string): string {
-  let h = 0x811c9dc5;
-  for (const ch of linkingBlocks(text, target).join("\n\n")) {
-    const c = ch.codePointAt(0) || 0;
-    for (const b of [c & 0xff, (c >>> 8) & 0xff, (c >>> 16) & 0xff]) { h ^= b; h = Math.imul(h, 0x01000193) >>> 0; }
-  }
-  return h.toString(16).padStart(8, "0");
-}
-
-/* What changed since a synthesis was written: notes now linking to the page that it wasn't written
-   from (added), notes it was written from that no longer link (removed), and listed notes whose
-   linking bullets differ from their recorded fingerprint (changed; `fingerprintOf` gives a note's
-   current one, or null when unknown). Any of them means it is out of date. */
-function synthesisDrift(syn: Pick<Synthesis, "inputs" | "hashes">, linking: string[], fingerprintOf: (path: string) => string | null = () => null): { added: string[], removed: string[], changed: string[] } {
-  const had = new Set(syn.inputs), now = new Set(linking);
-  const changed = syn.inputs.filter((p) => now.has(p) && syn.hashes[p] && (() => { const f = fingerprintOf(p); return f !== null && f !== syn.hashes[p]; })());
-  return { added: linking.filter((p) => !had.has(p)), removed: syn.inputs.filter((p) => !now.has(p)), changed };
-}
-
-export type SynthNote = { path: string, name: string, text: string };
-export type SynthOptions = { min: number, ignoreHeadings: string[] };
-/** For each page name: the notes linking to it (`all`, sorted paths) and how many count toward
- * `min` (a note counts when it links outside the ignored headings, e.g. an agent's "Filed by Claude" log). */
-function synthesisLinkIndex(notes: SynthNote[], opts: SynthOptions): Map<string, { all: string[], counted: number }> {
-  const idx = new Map<string, { all: string[], counted: number }>();
-  for (const n of notes) {
-    const seen = new Map<string, boolean>();
-    for (const l of bodyLinks(n.text)) {
-      if (l.target === n.name) continue;
-      seen.set(l.target, !!seen.get(l.target) || !opts.ignoreHeadings.includes(l.heading));
-    }
-    for (const [t, counts] of seen) {
-      const e = idx.get(t) || { all: [], counted: 0 };
-      e.all.push(n.path);
-      if (counts) e.counted++;
-      idx.set(t, e);
-    }
-  }
-  for (const e of idx.values()) e.all.sort();
-  return idx;
-}
-
-/** Problems, one line each: a page (or link-only idea) that `min` notes link to and has no synthesis,
- * a synthesis whose page is gone, and one that is out of date (synthesisDrift). `files` maps a
- * synthesis's page name to its file text. */
-function synthesisProblems(notes: SynthNote[], pages: Set<string>, files: Map<string, string>, opts: SynthOptions): string[] {
-  const idx = synthesisLinkIndex(notes, opts), byPath = new Map(notes.map((n) => [n.path, n])), out: string[] = [];
-  for (const [name, e] of [...idx].sort((a, b) => a[0].localeCompare(b[0]))) {
-    if (e.counted < opts.min || files.has(name)) continue;
-    out.push(pages.has(name) ? `${name}: ${e.counted} notes link to it but it has no synthesis` : `${name}: ${e.counted} notes link to it; make its page and its synthesis`);
-  }
-  for (const [name, text] of [...files].sort((a, b) => a[0].localeCompare(b[0]))) {
-    if (!pages.has(name)) { out.push(`${name}: synthesis for a page that doesn't exist`); continue; }
-    const syn = parseSynthesis(text);
-    const d = synthesisDrift(syn, idx.get(name)?.all || [], (p) => { const n = byPath.get(p); return n ? synthesisFingerprint(n.text, name) : null; });
-    const missing = syn.inputs.filter((p) => !syn.hashes[p]);
-    const parts = [...d.added.map((p) => "+ " + p), ...d.removed.map((p) => "− " + p), ...d.changed.map((p) => "~ " + p), ...missing.map((p) => "no fingerprint: " + p)];
-    if (parts.length) out.push(`${name}: synthesis out of date (${parts.join(", ")})`);
-  }
-  return out;
-}
 
 /* ==================== §3 Modals ==================== */
 /** a picker row; `file` is the value picked (a page path, or a type name in the wizard) */
 type PickItem = { label: string, file: string | null };
+/** where a menu opens: viewport coordinates */
+type Point = { x: number, y: number };
 class PagePicker extends FuzzySuggestModal<PickItem> {
   items: PickItem[];
   onPick: (item: PickItem) => void;
@@ -563,7 +104,7 @@ class TextPrompt extends Modal {
           onSame(matchPath, addParent), onDifferent(newName, renames:[{path, newName}])} */
 type CollisionOpts = {
   name: string, matches: (PageInfo & { via: string })[], parentPath: string | null, parentName: string | null | undefined, newType: string,
-  describe: (page: NameEntry) => string, validate: (newName: string, renames: Rename[]) => string | null,
+  describe: (page: PageInfo) => string, validate: (newName: string, renames: Rename[]) => string | null,
   onSame: (matchPath: string, addParent: boolean) => any, onDifferent: (newName: string, renames: Rename[]) => any,
 };
 type Rename = { path: string, newName: string };
@@ -675,9 +216,9 @@ class TreeView extends ItemView {
     return JSON.stringify([g.sig, active ? active.path : null, main && main.view ? main.view.getViewType() : "", [...p.expanded].sort(), todayISO()]);
   }
 
-  refresh(g: ReturnType<typeof buildGraph>) { if (this.signature(g) !== this._sig) this.render(g); }
+  refresh(g: Graph<PageInfo>) { if (this.signature(g) !== this._sig) this.render(g); }
 
-  render(graph?: ReturnType<typeof buildGraph>) {
+  render(graph?: Graph<PageInfo>) {
     const p = this.plugin;
     const el = this.contentEl;
     const scroll = el.scrollTop;
@@ -756,8 +297,8 @@ class TreeView extends ItemView {
       const row = this.pinnedRow(sc, { cls: "pks-shortcut", text: s.name, active: s.path === activePath, onClick: () => p.openPath(s.path) });
       row.dataset.path = s.path;
       this.starButton(row, s.path, true);
-      const showMenu = (pos) => p.nodeMenu(s.path, pos);
-      row.addEventListener("contextmenu", (e) => { e.preventDefault(); showMenu({ x: e.clientX, y: e.clientY }); });
+      const showMenu = (pos: Point) => p.nodeMenu(s.path, pos);
+      row.addEventListener("contextmenu", (e: MouseEvent) => { e.preventDefault(); showMenu({ x: e.clientX, y: e.clientY }); });
       attachLongPress(row, showMenu);
     }
   }
@@ -774,19 +315,20 @@ class TreeView extends ItemView {
     return row;
   }
 
-  starButton(row, path, starred) { return this.plugin.starButton(row, path, starred, "pks-row-star"); }
+  starButton(row: HTMLElement, path: string, starred: boolean) { return this.plugin.starButton(row, path, starred, "pks-row-star"); }
 
-  toolButton(parent, icon, label, fn) {
+  toolButton(parent: HTMLElement, icon: string, label: string, fn: () => void) {
     const b = parent.createEl("button", { cls: "clickable-icon pks-tool", attr: { "aria-label": label } });
     setIcon(b, icon);
     b.addEventListener("click", fn);
   }
 
-  renderNode(container, path, g, depth, seen, activePath) {
+  renderNode(container: HTMLElement, path: string, g: Graph<PageInfo>, depth: number, seen: Set<string>, activePath: string | null) {
     if (seen.has(path)) return;
     const seen2 = new Set(seen); seen2.add(path);
     const p = this.plugin;
     const page = g.byPath.get(path);
+    if (!page) return;
     const kids = g.children.get(path) || [];
     const open = p.expanded.has(path);
     const row = container.createDiv({ cls: "pks-row" + (path === activePath ? " is-active" : "") });
@@ -795,15 +337,15 @@ class TreeView extends ItemView {
     const chev = row.createSpan({ cls: "pks-chev" });
     if (kids.length) {
       setIcon(chev, open ? "chevron-down" : "chevron-right");
-      chev.addEventListener("click", (e) => { e.stopPropagation(); open ? p.expanded.delete(path) : p.expanded.add(path); p.saveExpanded(); this.render(); });
+      chev.addEventListener("click", (e: MouseEvent) => { e.stopPropagation(); open ? p.expanded.delete(path) : p.expanded.add(path); p.saveExpanded(); this.render(); });
     }
     row.createSpan({ cls: "pks-name", text: page.name });
     const add = row.createSpan({ cls: "pks-add clickable-icon", attr: { "aria-label": "New child page" } });
     setIcon(add, "plus");
-    add.addEventListener("click", (e) => { e.stopPropagation(); p.promptNewChild(path); });
+    add.addEventListener("click", (e: MouseEvent) => { e.stopPropagation(); p.promptNewChild(path); });
     row.addEventListener("click", () => p.openPath(path));
-    const showMenu = (pos) => p.nodeMenu(path, pos);
-    row.addEventListener("contextmenu", (e) => { e.preventDefault(); showMenu({ x: e.clientX, y: e.clientY }); });
+    const showMenu = (pos: Point) => p.nodeMenu(path, pos);
+    row.addEventListener("contextmenu", (e: MouseEvent) => { e.preventDefault(); showMenu({ x: e.clientX, y: e.clientY }); });
     attachLongPress(row, showMenu);
     if (open) for (const k of kids) this.renderNode(container, k, g, depth + 1, seen2, activePath);
   }
@@ -872,7 +414,7 @@ class StreamView extends ItemView {
     this.registerDomEvent(this.listEl, "click", (e) => this.onClick(e));
     const v = this.app.vault;
     this.registerEvent(v.on("modify", (f) => this.onModify(f)));
-    const rebuild = (f) => { if (this.isDailyPath(f && f.path)) this.scheduleRebuild(); };
+    const rebuild = (f: TAbstractFile | null) => { if (this.isDailyPath(f && f.path)) this.scheduleRebuild(); };
     this.registerEvent(v.on("create", rebuild));
     this.registerEvent(v.on("delete", rebuild));
     this.registerEvent(v.on("rename", (f, old) => { if (this.isDailyPath(f.path) || this.isDailyPath(old)) this.scheduleRebuild(); }));
@@ -885,16 +427,16 @@ class StreamView extends ItemView {
   }
 
   getState() { return { count: this.count, scroll: this.contentEl.scrollTop }; }
-  async setState(state, result) {
+  async setState(state: any, result: ViewStateResult) {
     if (state && state.count > this.count) this.count = state.count;
     if (state && typeof state.scroll === "number") this.pendingScroll = state.scroll;
     await super.setState(state, result);
     await this.rebuild();
   }
   getEphemeralState() { return { scroll: this.contentEl.scrollTop }; }
-  setEphemeralState(s) { if (s && typeof s.scroll === "number") { this.pendingScroll = s.scroll; this.applyScroll(); } }
+  setEphemeralState(s: { scroll?: unknown } | null) { if (s && typeof s.scroll === "number") { this.pendingScroll = s.scroll; this.applyScroll(); } }
 
-  isDailyPath(p) { return !!p && !!this.cfg && p.startsWith(this.cfg.folder + "/") && p.endsWith(".md"); }
+  isDailyPath(p: string | null | undefined) { return !!p && !!this.cfg && p.startsWith(this.cfg.folder + "/") && p.endsWith(".md"); }
 
   scheduleRebuild() {
     if (this._rt) clearTimeout(this._rt);
@@ -954,7 +496,7 @@ class StreamView extends ItemView {
     return { iso, path, el, titleEl, bodyEl };
   }
 
-  async renderDay(d) {
+  async renderDay(d: StreamDay) {
     if (d.editing) return;
     const file = this.plugin.fileAt(d.path);
     d.text = file ? await this.app.vault.cachedRead(file) : null;
@@ -972,7 +514,7 @@ class StreamView extends ItemView {
     else await MarkdownRenderer.renderMarkdown(body, target, d.path, d.comp);
   }
 
-  onModify(f) {
+  onModify(f: TAbstractFile) {
     for (const d of this.days.values()) {
       if (d.path !== f.path) continue;
       if (d.editing || d.saving) return; // our own save, or an outside change while typing: keep the text box
@@ -981,21 +523,21 @@ class StreamView extends ItemView {
     }
   }
 
-  onClick(e) {
-    const t = e.target;
-    const dayEl = t.closest(".pks-day");
-    const d = dayEl && this.days.get(dayEl.dataset.date);
+  onClick(e: MouseEvent) {
+    const t = e.target as HTMLElement;
+    const dayEl = t.closest<HTMLElement>(".pks-day");
+    const d = dayEl && this.days.get(dayEl.dataset.date ?? "");
     if (!d) return;
     if (t.closest(".pks-day-title")) { e.preventDefault(); this.openDay(d); return; }
     if (d.editing) return;
     if (t.closest(".pks-block")) return; // pks-tasks / pks-due / pks-children handle their own taps
-    const cb = t.closest("input.task-list-item-checkbox");
+    const cb = t.closest<HTMLInputElement>("input.task-list-item-checkbox");
     if (cb) { this.toggleTask(d, cb); return; }
     const a = t.closest("a");
     if (a) {
       if (a.hasClass("internal-link")) {
         e.preventDefault();
-        this.app.workspace.openLinkText(a.getAttribute("data-href") || a.getAttribute("href"), d.path, e.ctrlKey || e.metaKey);
+        this.app.workspace.openLinkText(a.getAttribute("data-href") || a.getAttribute("href") || "", d.path, e.ctrlKey || e.metaKey);
       } else if (a.hasClass("tag")) {
         e.preventDefault();
         const search = (this.app as any).internalPlugins?.getPluginById?.("global-search")?.instance;
@@ -1010,7 +552,7 @@ class StreamView extends ItemView {
 
   /* MarkdownRenderer doesn't tag list items with source lines, so match the nth rendered
      checkbox (outside pks blocks) to the nth task in the file's metadata. */
-  async toggleTask(d, cb) {
+  async toggleTask(d: StreamDay, cb: HTMLInputElement) {
     const file = this.plugin.fileAt(d.path);
     if (!file) return;
     const boxes = [...d.bodyEl.querySelectorAll("input.task-list-item-checkbox")].filter((b) => !b.closest(".pks-block"));
@@ -1028,7 +570,7 @@ class StreamView extends ItemView {
   }
 
   /* Must stay synchronous up to focus(): iOS only raises the keyboard for focus() inside the tap. */
-  startEdit(d) {
+  startEdit(d: StreamDay) {
     if (d.editing) return;
     for (const o of this.days.values()) if (o.editing && o !== d) this.stopEdit(o);
     const src = d.text != null ? d.text : this.plugin.newDayText(d.iso, this.template);
@@ -1056,13 +598,13 @@ class StreamView extends ItemView {
     ta.setSelectionRange(pos, pos);
   }
 
-  queueSave(d) {
-    clearTimeout(d.timer);
+  queueSave(d: StreamDay) {
+    clearTimeout(d.timer ?? undefined);
     d.timer = window.setTimeout(() => this.save(d), 400);
   }
 
-  async save(d) {
-    clearTimeout(d.timer);
+  async save(d: StreamDay) {
+    clearTimeout(d.timer ?? undefined);
     d.timer = null;
     if (!d.ta) return;
     const body = d.ta.value;
@@ -1086,7 +628,7 @@ class StreamView extends ItemView {
     if (d.saving === mine) d.saving = null;
   }
 
-  async stopEdit(d) {
+  async stopEdit(d: StreamDay) {
     if (!d.editing) return;
     await this.save(d);
     d.editing = false;
@@ -1095,7 +637,7 @@ class StreamView extends ItemView {
     await this.renderDay(d);
   }
 
-  async openDay(d) {
+  async openDay(d: StreamDay) {
     if (d.editing) await this.stopEdit(d);
     let file = this.plugin.fileAt(d.path);
     if (!file) file = await this.plugin.createDaily(d.iso);
@@ -1165,14 +707,14 @@ class AllPagesView extends ItemView {
   }
 
   getState() { return { query: this.query, unfiledOnly: this.unfiledOnly }; }
-  async setState(state, result) {
+  async setState(state: any, result: ViewStateResult) {
     if (state) { this.query = state.query || ""; this.unfiledOnly = !!state.unfiledOnly; }
     if (this.input) this.input.value = this.query;
     await super.setState(state, result);
     this.renderList();
   }
   getEphemeralState() { return { scroll: this.contentEl.scrollTop }; }
-  setEphemeralState(s) { if (s && typeof s.scroll === "number") { const y = s.scroll; requestAnimationFrame(() => { this.contentEl.scrollTop = y; }); } }
+  setEphemeralState(s: { scroll?: unknown } | null) { if (s && typeof s.scroll === "number") { const y = s.scroll; requestAnimationFrame(() => { this.contentEl.scrollTop = y; }); } }
 
   renderList() {
     if (!this.listEl) return;
@@ -1184,7 +726,7 @@ class AllPagesView extends ItemView {
     if (!unfiledCount) this.unfiledOnly = false;
 
     this.chips.empty();
-    const chip = (text, on, fn, cls) => {
+    const chip = (text: string, on: boolean, fn: () => void, cls?: string) => {
       const c = this.chips.createSpan({ cls: "pks-chip pks-filter-chip " + (cls || "") + (on ? " is-on" : ""), text });
       c.addEventListener("click", fn);
     };
@@ -1214,11 +756,11 @@ class AllPagesView extends ItemView {
         if (chain.length) meta.createSpan({ cls: "pks-all-where", text: chain.slice(-2).join(" › ") });
       }
       if (meta.childElementCount) meta.createSpan({ cls: "pks-sep", text: "·" });
-      meta.createSpan({ cls: "pks-all-time", text: relTime(pg.mtime, now) });
-      p.starButton(row, pg.path, pg.starred, "pks-all-star");
+      meta.createSpan({ cls: "pks-all-time", text: relTime(pg.mtime ?? 0, now) });
+      p.starButton(row, pg.path, !!pg.starred, "pks-all-star");
       row.addEventListener("click", () => p.openPath(pg.path));
-      const showMenu = (pos) => p.nodeMenu(pg.path, pos);
-      row.addEventListener("contextmenu", (e) => { e.preventDefault(); showMenu({ x: e.clientX, y: e.clientY }); });
+      const showMenu = (pos: Point) => p.nodeMenu(pg.path, pos);
+      row.addEventListener("contextmenu", (e: MouseEvent) => { e.preventDefault(); showMenu({ x: e.clientX, y: e.clientY }); });
       attachLongPress(row, showMenu);
     }
     if (!shown.length) this.listEl.createDiv({ cls: "pks-empty pks-all-none", text: this.query ? `No page matches “${this.query}”.` : "No pages." });
@@ -1233,17 +775,6 @@ class PksHierarchy extends Plugin {
   expanded = new Set<string>();
   creating = new Set<string>();
   ready = false;
-  /** tabs to reopen today's note in after onHide deleted it */
-  reopenToday: WorkspaceLeaf[] | null = null;
-  /** pending onShow, see onVisibility */
-  showTimer = 0;
-  /** tail of the hide/show queue, see dayOp */
-  dayOps: Promise<any> | null = null;
-  /** see refreshTodayState */
-  todayState: { iso: string, path: string, filled: string, untouched: boolean, exists: boolean } | null = null;
-  todayGen = 0;
-  /** the generation todayState was last written by; behind todayGen while a refresh is in flight */
-  todaySettled = 0;
   /** when checkUpdates last asked BRAT (ms) */
   lastUpdateCheck = 0;
   /** live pks-* blocks, see registerBlock */
@@ -1262,11 +793,6 @@ class PksHierarchy extends Plugin {
     this.expanded = new Set(data.expanded || []);
     this.creating = new Set();
     this.ready = false;
-    this.reopenToday = null;
-    this.showTimer = 0;
-    this.dayOps = null;
-    this.todayState = null;
-    this.todayGen = 0;
 
     this.registerView(VIEW_TYPE, (leaf) => new TreeView(leaf, this));
     this.registerView(STREAM_TYPE, (leaf) => new StreamView(leaf, this));
@@ -1309,10 +835,8 @@ class PksHierarchy extends Plugin {
       const clean = () => this.cleanEmptyDays().catch((e) => console.error("pks-hierarchy: empty-day cleanup", e));
       this.registerInterval(window.setTimeout(clean, CLEAN_DELAY_MS)); // clearInterval on unload also clears a timeout
       this.registerInterval(window.setInterval(clean, CLEAN_EVERY_MS));
-      this.registerDomEvent(document, "visibilitychange", () => this.onVisibility());
-      for (const ev of ["create", "modify", "delete", "rename"]) this.registerEvent(this.app.vault.on((ev as any), (f) => this.onDayFileEvent(f)));
-      this.registerInterval(window.setInterval(() => this.refreshTodayState().catch(() => {}), 60000)); // midnight
-      this.refreshTodayState().catch(() => {});
+      // iOS mostly resumes Obsidian rather than restarting it, so BRAT's startup check rarely runs
+      this.registerDomEvent(document, "visibilitychange", () => { if (document.visibilityState !== "hidden") this.checkUpdates(); });
       this.registerInterval(window.setTimeout(() => this.checkUpdates(), UPDATE_CHECK_DELAY_MS));
     });
   }
@@ -1352,24 +876,21 @@ class PksHierarchy extends Plugin {
   }
 
   onunload() {
-    window.clearTimeout(this.showTimer);
     document.querySelectorAll(".pks-crumbs, .pks-synthesis").forEach((e) => e.remove());
   }
 
   /* ---- §7.2 model: which files are notes/pages, page info, graph ---- */
-  /* The one rule for which files the plugin looks at. Notes: every markdown file outside
-     SKIP_FOLDERS / SKIP_ROOT_FILES (pks-tasks scans these). Pages: notes that aren't daily notes
+  /* The one rule for which files the plugin looks at. Notes: core.ts's isNotePath (pks-tasks scans
+     these). Pages: notes that aren't in the daily-notes folder, read from .obsidian/daily-notes.json
      (Tree, breadcrumbs, All pages, pks-children, pks-due, the wizard). */
   isNote(file: any): file is TFile {
-    if (!(file instanceof TFile) || file.extension !== "md") return false;
-    if (!file.path.includes("/")) return !SKIP_ROOT_FILES.includes(file.path);
-    return !SKIP_FOLDERS.includes(file.path.split("/")[0]);
+    return file instanceof TFile && isNotePath(file.path);
   }
   isDaily(file: TFile) { const d = this.dailyFolder(); return d ? file.path.startsWith(d + "/") : false; }
   isPage(file: any): file is TFile { return this.isNote(file) && !this.isDaily(file); }
   notes() { return this.app.vault.getMarkdownFiles().filter((f) => this.isNote(f)); }
 
-  pageInfo(file) {
+  pageInfo(file: TFile): PageInfo {
     const fm = (this.app.metadataCache.getFileCache(file) || {}).frontmatter || {};
     const parents: string[] = [];
     for (const name of parseLinkValues(fm.parent)) {
@@ -1382,13 +903,13 @@ class PksHierarchy extends Plugin {
   pages() { return this.app.vault.getMarkdownFiles().filter((f) => this.isPage(f)).map((f) => this.pageInfo(f)); }
   graph() { return buildGraph(this.pages()); }
 
-  rootPath(g) {
-    for (const r of g.roots) if (g.byPath.get(r).name === this.settings.rootName) return r;
+  rootPath(g: Graph<PageInfo>) {
+    for (const r of g.roots) if (g.byPath.get(r)?.name === this.settings.rootName) return r;
     return null;
   }
 
-  fileAt(path) { const f = this.app.vault.getAbstractFileByPath(path); return f instanceof TFile ? f : null; }
-  linkTo(path, from) { const f = this.fileAt(path); return f ? this.app.metadataCache.fileToLinktext(f, from || "", true) : path; }
+  fileAt(path: string) { const f = this.app.vault.getAbstractFileByPath(path); return f instanceof TFile ? f : null; }
+  linkTo(path: string, from?: string) { const f = this.fileAt(path); return f ? this.app.metadataCache.fileToLinktext(f, from || "", true) : path; }
 
   /* ---- §7.3 refresh + live pks-* blocks ----
      Two kinds of events: vault content changed (data = true: notes edited, created, renamed,
@@ -1448,7 +969,7 @@ class PksHierarchy extends Plugin {
     this.saveData({ expanded: this.settings.expanded, rootInit: !!this.settings.rootInit });
   }
 
-  async activateTree(reveal) {
+  async activateTree(reveal: boolean) {
     let leaf: WorkspaceLeaf | null = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
     if (!leaf) {
       leaf = this.app.workspace.getLeftLeaf(false);
@@ -1464,20 +985,20 @@ class PksHierarchy extends Plugin {
     const cfg = { ...DAILY_DEFAULTS };
     try {
       const raw = JSON.parse(await this.app.vault.adapter.read(`${this.app.vault.configDir}/daily-notes.json`));
-      for (const k of Object.keys(cfg)) if (typeof raw[k] === "string" && raw[k].trim()) cfg[k] = raw[k].trim();
+      for (const k of Object.keys(cfg) as (keyof DailyConfig)[]) if (typeof raw[k] === "string" && raw[k].trim()) cfg[k] = raw[k].trim();
     } catch (e) { /* defaults */ }
     cfg.folder = cfg.folder.replace(/^\/+|\/+$/g, "");
     this._dailyCfg = cfg;
     return cfg;
   }
 
-  dailyPath(iso, cfg) {
+  dailyPath(iso: string, cfg: DailyConfig) {
     const name = moment(iso, "YYYY-MM-DD").format(cfg.format);
     return `${cfg.folder ? cfg.folder + "/" : ""}${name}.md`;
   }
 
   /* iso -> path for every existing daily note */
-  dailyNotes(cfg) {
+  dailyNotes(cfg: DailyConfig) {
     const out = new Map();
     const pre = cfg.folder ? cfg.folder + "/" : "";
     for (const f of this.app.vault.getMarkdownFiles()) {
@@ -1488,21 +1009,21 @@ class PksHierarchy extends Plugin {
     return out;
   }
 
-  async templateText(cfg) {
+  async templateText(cfg: DailyConfig) {
     if (!cfg.template) return "";
     const path = cfg.template.endsWith(".md") ? cfg.template : cfg.template + ".md";
     const f = this.fileAt(path);
     return f ? await this.app.vault.cachedRead(f) : "";
   }
 
-  newDayText(iso, template) {
+  newDayText(iso: string, template: string) {
     const now = moment();
     const day = moment(iso + "T" + now.format("HH:mm:ss"));
     const title = day.format((this._dailyCfg || DAILY_DEFAULTS).format);
     return fillTemplate(template, title, (f) => day.format(f));
   }
 
-  async createDaily(iso) {
+  async createDaily(iso: string) {
     const cfg = await this.dailyConfig();
     const path = this.dailyPath(iso, cfg);
     const existing = this.fileAt(path);
@@ -1510,120 +1031,29 @@ class PksHierarchy extends Plugin {
     const folder = path.split("/").slice(0, -1).join("/");
     if (folder && !this.app.vault.getAbstractFileByPath(folder)) await this.app.vault.createFolder(folder);
     const text = this.newDayText(iso, await this.templateText(cfg));
-    const file = await this.app.vault.create(path, text);
-    this.setTodayCreated(iso, path, text);
-    return file;
+    return await this.app.vault.create(path, text);
   }
 
-  /* Delete daily notes nobody wrote in (isUntouchedDay), like Roam, which never keeps an empty day.
-   * Past days go unless open in a tab. Today goes only with `withToday` (the app is leaving, so the
-   * phone is about to commit): then even an open today goes, and onShow brings it back. */
+  /* Delete past daily notes nobody wrote in (isUntouchedDay), like Roam, which never keeps an empty
+   * day. A day open in a tab stays. So does today: an untouched today is tomorrow's to delete. It
+   * may sync once as an empty note, which costs nothing where daily notes merge line by line; the
+   * code that deleted it each time the app was hidden, and reopened it on return, cost three race
+   * fixes and a blank tab for the first seconds of every visit. */
   /** returns the paths deleted */
-  async cleanEmptyDays(opts: { withToday?: boolean } = {}): Promise<string[]> {
+  async cleanEmptyDays(): Promise<string[]> {
     const cfg = await this.dailyConfig();
     const template = await this.templateText(cfg);
     const today = todayISO();
     const open = new Set(this.app.workspace.getLeavesOfType("markdown").map((l) => (l.view as MarkdownView).file?.path));
     const removed: string[] = [];
     for (const [iso, path] of this.dailyNotes(cfg)) {
-      if (iso > today || (iso === today ? !opts.withToday : open.has(path))) continue;
+      if (iso >= today || open.has(path)) continue;
       const file = this.fileAt(path);
       if (!file || !isUntouchedDay(await this.app.vault.read(file), this.newDayText(iso, template))) continue;
       await this.app.vault.delete(file);
       removed.push(path);
     }
     return removed;
-  }
-
-  /* Hide/show handlers run one at a time, in order: a hide that comes while a reopen is still
-   * creating today's file waits for it, then deletes it again. */
-  onVisibility() {
-    window.clearTimeout(this.showTimer);
-    if (document.visibilityState === "hidden") {
-      this.hideToday(); // synchronous: before iOS can freeze the app
-      this.dayOp(() => this.onHide());
-    } else {
-      this.showTimer = window.setTimeout(() => this.dayOp(() => this.onShow()), SHOW_DELAY_MS);
-      this.checkUpdates(); // iOS mostly resumes Obsidian rather than restarting it, so BRAT's startup check rarely runs
-    }
-  }
-
-  /* Whether today's note is untouched, kept current from vault events so hideToday can decide
-   * without awaiting anything. A generation number drops results of reads that a newer one replaced. */
-  async refreshTodayState() {
-    const gen = (this.todayGen = (this.todayGen || 0) + 1);
-    const cfg = await this.dailyConfig();
-    const iso = todayISO();
-    const path = this.dailyPath(iso, cfg);
-    const filled = this.newDayText(iso, await this.templateText(cfg));
-    const file = this.fileAt(path);
-    const untouched = !!file && isUntouchedDay(await this.app.vault.read(file), filled);
-    if (gen === this.todayGen) { this.todayState = { iso, path, filled, untouched, exists: !!file }; this.todaySettled = gen; }
-  }
-
-  /* createDaily knows what it just wrote, so it records today's state at once: a hide that comes
-   * before the refresh from the create event lands can still delete the new, untouched note. */
-  setTodayCreated(iso: string, path: string, filled: string) {
-    if (iso !== todayISO()) return;
-    const gen = (this.todayGen = (this.todayGen || 0) + 1);
-    this.todayState = { iso, path, filled, untouched: true, exists: true };
-    this.todaySettled = gen;
-  }
-
-  onDayFileEvent(f: TAbstractFile) {
-    const s = this.todayState;
-    const tpl = (this._dailyCfg || DAILY_DEFAULTS).template;
-    if (!s || f.path === s.path || f.path === (tpl.endsWith(".md") ? tpl : tpl + ".md")) this.refreshTodayState().catch(() => {});
-  }
-
-  /* The fast path of onHide. iOS can freeze Obsidian moments after it is hidden, and the phone's
-   * Shortcut commits right then, so the delete is started with no await before it. Open editors
-   * are checked through getViewData (it includes typing not yet saved); a day being edited in
-   * the stream is left to onHide. Returns true when it started a delete. */
-  hideToday() {
-    const s = this.todayState;
-    if (!s || s.iso !== todayISO()) return false;
-    const file = this.fileAt(s.path);
-    if (!file) return false;
-    const ws = this.app.workspace;
-    const leaves = ws.getLeavesOfType("markdown").filter((l) => (l.view as MarkdownView).file?.path === s.path);
-    // A note created since the last settled read (another plugin or a URL opened it just now, and
-    // the refresh from its create event hasn't landed) has no state yet: its open editor is all
-    // there is to judge by, so it needs one. Without this, a note opened moments before leaving
-    // was committed as an empty template, and collided with the same day made on another device.
-    const fresh = !s.exists && this.todaySettled !== this.todayGen;
-    if (fresh ? !leaves.length : !s.untouched) return false;
-    if (leaves.some((l) => !isUntouchedDay((l.view as MarkdownView).getViewData(), s.filled))) return false;
-    if (ws.getLeavesOfType(STREAM_TYPE).some((l) => (l.view as any).days?.get(s.iso)?.editing)) return false;
-    this.todayState = { ...s, untouched: false };
-    if (leaves.length) this.reopenToday = leaves;
-    this.app.vault.delete(file).catch((e) => console.error("pks-hierarchy: empty-day cleanup", e));
-    return true;
-  }
-
-  dayOp(fn: () => Promise<any>): Promise<any> {
-    const run = (this.dayOps || Promise.resolve()).then(fn).catch((e) => console.error("pks-hierarchy: empty-day cleanup", e));
-    this.dayOps = run;
-    return run;
-  }
-
-  /* Leaving the app (the phone's Shortcut commits right after): drop untouched days, today too, so
-   * an empty day never reaches git. Remember the tabs that showed today to reopen it on return. */
-  async onHide() {
-    const todayPath = this.dailyPath(todayISO(), await this.dailyConfig());
-    const leaves = this.app.workspace.getLeavesOfType("markdown").filter((l) => (l.view as MarkdownView).file?.path === todayPath);
-    const removed = await this.cleanEmptyDays({ withToday: true });
-    if (removed.includes(todayPath) && leaves.length) this.reopenToday = leaves;
-  }
-
-  async onShow() {
-    const leaves = this.reopenToday;
-    this.reopenToday = null;
-    if (!leaves) return;
-    const file = await this.createDaily(todayISO());
-    const live = new Set(this.app.workspace.getLeavesOfType("empty").concat(this.app.workspace.getLeavesOfType("markdown")));
-    const spots = leaves.filter((l) => live.has(l) && !(l.view as MarkdownView).file);
-    for (const l of spots.length ? spots : [this.app.workspace.getLeaf(false)]) await l.openFile(file);
   }
 
   /* today's note in the main area (created from the template if missing) */
@@ -1678,10 +1108,10 @@ class PksHierarchy extends Plugin {
 
   /* One-tap star toggle: outline when off, filled yellow when on. Flips at once (the note is
      rewritten in the background and the Tree's Shortcuts follow on the next refresh). */
-  starButton(parent, path, starred, cls) {
+  starButton(parent: HTMLElement, path: string, starred: boolean, cls: string) {
     const b = parent.createSpan({ cls: "pks-star clickable-icon " + (cls || "") + (starred ? " is-starred" : ""), attr: { role: "button", "aria-label": starred ? "Remove from Shortcuts" : "Add to Shortcuts", "aria-pressed": String(!!starred) } });
     setIcon(b, "star");
-    b.addEventListener("click", (e) => {
+    b.addEventListener("click", (e: MouseEvent) => {
       e.preventDefault(); e.stopPropagation();
       const on = !b.classList.contains("is-starred");
       b.classList.toggle("is-starred", on);
@@ -1689,7 +1119,7 @@ class PksHierarchy extends Plugin {
       b.setAttribute("aria-label", on ? "Remove from Shortcuts" : "Add to Shortcuts");
       this.toggleStar(path, on);
     });
-    b.addEventListener("touchstart", (e) => e.stopPropagation(), { passive: true }); // no long-press menu from the star
+    b.addEventListener("touchstart", (e: TouchEvent) => e.stopPropagation(), { passive: true }); // no long-press menu from the star
     return b;
   }
 
@@ -1708,19 +1138,19 @@ class PksHierarchy extends Plugin {
   /* ---- §7.6 breadcrumbs bar ---- */
   /* Put the bar inside the scrolling document, just under the inline title,
      in both the editor (.cm-sizer) and reading view (.markdown-preview-sizer). */
-  renderCrumbs(view, g) {
+  renderCrumbs(view: MarkdownView, g: Graph<PageInfo>) {
     const host = view.contentEl;
     if (!host) return;
     const file = view.file;
     const sizers = host.querySelectorAll(".cm-sizer, .markdown-preview-sizer");
-    if (!file || !g.byPath.has(file.path)) { host.querySelectorAll(".pks-crumbs").forEach((b) => b.remove()); return; }
-    sizers.forEach((sizer) => {
-      let bar = sizer.querySelector(":scope > .pks-crumbs");
+    if (!file || !g.byPath.has(file.path)) { host.querySelectorAll(".pks-crumbs").forEach((b: Element) => b.remove()); return; }
+    sizers.forEach((sizer: Element) => {
+      let bar = sizer.querySelector<HTMLElement>(":scope > .pks-crumbs");
       if (!bar) {
         bar = document.createElement("div");
         bar.className = "pks-crumbs";
         const title = sizer.querySelector(".inline-title");
-        let anchor = title;
+        let anchor: Element | null = title;
         while (anchor && anchor.parentElement !== sizer) anchor = anchor.parentElement;
         if (anchor) anchor.after(bar); else sizer.prepend(bar);
       }
@@ -1731,11 +1161,13 @@ class PksHierarchy extends Plugin {
     });
   }
 
-  fillCrumbs(outer, file, g) {
+  fillCrumbs(outer: HTMLElement, file: TFile, g: Graph<PageInfo>) {
     outer.empty();
     const page = g.byPath.get(file.path);
+    if (!page) return;
+    const nameOf = (path: string) => g.byPath.get(path)?.name ?? path;
     const bar = outer.createDiv({ cls: "pks-crumbs-main" });
-    this.starButton(outer, file.path, page.starred, "pks-page-star");
+    this.starButton(outer, file.path, !!page.starred, "pks-page-star");
     const line = bar.createDiv({ cls: "pks-crumb-line" });
     const chain = ancestorChain(file.path, g.byPath);
     if (!chain.length && page.name !== this.settings.rootName) {
@@ -1745,15 +1177,15 @@ class PksHierarchy extends Plugin {
     // Ancestors only: the page's own name is already the title right above the bar.
     chain.forEach((a, i) => {
       if (i) line.createSpan({ cls: "pks-sep", text: "›" });
-      const s = line.createSpan({ cls: "pks-crumb", text: g.byPath.get(a).name });
+      const s = line.createSpan({ cls: "pks-crumb", text: nameOf(a) });
       s.addEventListener("click", () => this.openPath(a));
     });
     if (!line.childElementCount) line.remove(); // Home: child chips only
-    const others = page.parents.filter((q) => g.byPath.has(q)).slice(1);
+    const others = page.parents.filter((q: string) => g.byPath.has(q)).slice(1);
     if (others.length) {
       const also = bar.createDiv({ cls: "pks-also", text: "also in: " });
-      others.forEach((q, i) => {
-        const s = also.createSpan({ cls: "pks-crumb", text: g.byPath.get(q).name });
+      others.forEach((q: string, i: number) => {
+        const s = also.createSpan({ cls: "pks-crumb", text: nameOf(q) });
         s.addEventListener("click", () => this.openPath(q));
         if (i < others.length - 1) also.appendText(", ");
       });
@@ -1761,7 +1193,7 @@ class PksHierarchy extends Plugin {
     const kids = g.children.get(file.path) || [];
     const row = bar.createDiv({ cls: "pks-kids" });
     for (const k of kids.slice(0, 12)) {
-      const c = row.createSpan({ cls: "pks-chip", text: g.byPath.get(k).name });
+      const c = row.createSpan({ cls: "pks-chip", text: nameOf(k) });
       c.addEventListener("click", () => this.openPath(k));
     }
     if (kids.length > 12) row.createSpan({ cls: "pks-chip pks-more", text: `+${kids.length - 12} more` });
@@ -1770,7 +1202,7 @@ class PksHierarchy extends Plugin {
   }
 
   /* ---- §7.7 tree actions and new pages ---- */
-  nodeMenu(path, pos) {
+  nodeMenu(path: string, pos: Point) {
     const file = this.fileAt(path);
     if (!file) return;
     const menu = new Menu();
@@ -1788,7 +1220,7 @@ class PksHierarchy extends Plugin {
   }
 
   /* expand/collapse a page and everything below it; path null = whole tree */
-  setBranch(path, open) {
+  setBranch(path: string | null, open: boolean) {
     const g = this.graph();
     const targets = path ? [path, ...descendants(path, g.children)] : [...g.children.keys(), "__unfiled__"];
     for (const t of targets) open ? this.expanded.add(t) : this.expanded.delete(t);
@@ -1796,10 +1228,10 @@ class PksHierarchy extends Plugin {
     this.refreshAll();
   }
 
-  inferChildType(parentPath) {
+  inferChildType(parentPath: string | null) {
     const g = this.graph();
     const counts: Record<string, number> = {};
-    for (const k of g.children.get(parentPath) || []) {
+    for (const k of (parentPath && g.children.get(parentPath)) || []) {
       const t = g.byPath.get(k)?.type;
       if (t && t !== "hub") counts[t] = (counts[t] || 0) + 1;
     }
@@ -1808,12 +1240,12 @@ class PksHierarchy extends Plugin {
     return best;
   }
 
-  promptNewChild(parentPath) {
+  promptNewChild(parentPath: string | null) {
     const parentName = parentPath ? this.fileAt(parentPath)?.basename : null;
     new TextPrompt(this.app, parentName ? `New page under ${parentName}` : "New page", "Page name", (name) => this.createChild(parentPath, name)).open();
   }
 
-  async createChild(parentPath, rawName) {
+  async createChild(parentPath: string | null, rawName: string) {
     const name = sanitizeName(rawName);
     if (!name) return;
     const type = parentPath ? this.inferChildType(parentPath) : "note";
@@ -1829,7 +1261,7 @@ class PksHierarchy extends Plugin {
     });
   }
 
-  async createPage(parentPath, name, type, aliases) {
+  async createPage(parentPath: string | null, name: string, type: string, aliases?: string[]) {
     const folder = this.settings.pagesFolder;
     const path = `${folder}/${name}.md`;
     if (this.fileAt(path)) { new Notice(`"${name}" already exists — opening it.`); this.openPath(path); return; }
@@ -1848,21 +1280,21 @@ class PksHierarchy extends Plugin {
   }
 
   /* ---- §7.8 name collisions ---- */
-  describePage(m) {
-    const under = m.parents.map((q) => this.fileAt(q)?.basename).filter(Boolean);
+  describePage(m: Pick<PageInfo, "type" | "parents">) {
+    const under = m.parents.map((q: string) => this.fileAt(q)?.basename).filter(Boolean);
     return `type: ${m.type || "none"}, ${under.length ? "under " + under.join(", ") : "unfiled"}`;
   }
 
   /* would the vault be collision-free after creating newName (and renaming)? exceptPath = the wizard's own empty page */
-  collisionError(base, newName, renames, exceptPath) {
+  collisionError(base: string, newName: string, renames: Rename[], exceptPath?: string) {
     if (!newName) return "Enter a name.";
-    if (renames.some((r) => !r.newName)) return "Enter a name for the existing page.";
+    if (renames.some((r: Rename) => !r.newName)) return "Enter a name for the existing page.";
         const after: NameEntry[] = this.pages().filter((p) => p.path !== exceptPath).map((p) => {
-      const r = renames.find((x) => x.path === p.path);
+      const r = renames.find((x: Rename) => x.path === p.path);
       return r ? Object.assign({}, p, { name: r.newName, aliases: [...p.aliases, base] }) : p;
     });
         const fresh: NameEntry = { path: "\u0000new", name: newName, aliases: [] };
-    const taken = findNameMatches(newName, after).concat(renames.flatMap((r) => findNameMatches(r.newName, after.concat([fresh]), r.path)));
+    const taken = findNameMatches(newName, after).concat(renames.flatMap((r: Rename) => findNameMatches(r.newName, after.concat([fresh]), r.path)));
     if (taken.length) return `“${taken[0].name}” is taken — pick another qualifier (people: surname or context).`;
     const withAlias = findCollisions(after.concat([Object.assign({}, fresh, { aliases: [base] })]));
     if (withAlias.length && findCollisions(after.concat([fresh])).length) return `Still clashes with “${withAlias[0].names.join("”, “")}”.`;
@@ -1975,7 +1407,7 @@ class PksHierarchy extends Plugin {
 
   /* ---- §7.10 new-page wizard ---- */
   /* a page created empty (e.g. by tapping an unresolved [[link]]) */
-  onCreate(file) {
+  onCreate(file: TAbstractFile) {
     if (!this.ready || !(file instanceof TFile) || file.extension !== "md") return;
     if (this.creating.has(file.path) || !this.isPage(file)) return;
     setTimeout(async () => {
@@ -1989,7 +1421,7 @@ class PksHierarchy extends Plugin {
     }, 500);
   }
 
-  runWizard(file) {
+  runWizard(file: TFile) {
     const g = this.graph();
     const items: PickItem[] = [{ label: "— Skip (leave unfiled) —", file: null }];
     for (const p of g.byPath.values()) if (p.path !== file.path) items.push({ label: p.name, file: p.path });
@@ -2044,7 +1476,7 @@ class PksHierarchy extends Plugin {
   }
 
   /* ---- §7.11 block references ---- */
-  copyBlockRef(editor, view) {
+  copyBlockRef(editor: Editor, view: MarkdownView | MarkdownFileInfo) {
     const file = view.file;
     if (!file) return;
     const lineNo = editor.getCursor().line;
@@ -2058,14 +1490,14 @@ class PksHierarchy extends Plugin {
   }
 
   /* ---- §7.12 code blocks: pks-children, pks-due, pks-tasks ---- */
-  linkEl(parent, path, from) {
+  linkEl(parent: HTMLElement, path: string, from: string) {
     const name = this.fileAt(path)?.basename || path;
     const a = parent.createEl("a", { cls: "internal-link", text: name, href: name });
-    a.addEventListener("click", (e) => { e.preventDefault(); this.app.workspace.openLinkText(this.linkTo(path, from), from, e.ctrlKey || e.metaKey); });
+    a.addEventListener("click", (e: MouseEvent) => { e.preventDefault(); this.app.workspace.openLinkText(this.linkTo(path, from), from, e.ctrlKey || e.metaKey); });
     return a;
   }
 
-  renderChildren(source, el, ctx) {
+  renderChildren(source: string, el: HTMLElement, ctx: MarkdownPostProcessorContext) {
     const opts = parseOptions(source);
     const g = this.graph();
     const target = opts.of ? this.app.metadataCache.getFirstLinkpathDest(parseLinkValues(opts.of)[0] || "", ctx.sourcePath)?.path : ctx.sourcePath;
@@ -2100,7 +1532,7 @@ class PksHierarchy extends Plugin {
 
   /* Due soon: frontmatter dates (collectDue) plus open tasks with `due:` (taskDue), which are also
      the ones a vault's reminders workflow pushes to the phone. Overdue tasks stay listed until checked off. */
-  async renderDue(source, el, ctx) {
+  async renderDue(source: string, el: HTMLElement, ctx: MarkdownPostProcessorContext) {
     const opts = parseOptions(source);
     const days = parseInt(opts.days || "14", 10);
     const today = todayISO();
@@ -2134,7 +1566,7 @@ class PksHierarchy extends Plugin {
   }
 
   /* Open tasks of every *other* note: the block's own note already shows its tasks above it. */
-  async renderTasks(source, el, ctx) {
+  async renderTasks(source: string, el: HTMLElement, ctx: MarkdownPostProcessorContext) {
     const opts = parseOptions(source);
     const limit = parseInt(opts.limit || "50", 10);
     el.addClass("pks-block");
@@ -2167,16 +1599,16 @@ class PksHierarchy extends Plugin {
 
   /* one row of a pks-tasks block: the checkbox ticks the task; tapping the text edits it in place
      (Roam Backlinks style: text box + Save / Cancel) and writes back to that line of the source note */
-  taskRow(ul, file, t) {
+  taskRow(ul: HTMLElement, file: TFile, t: { line: number, raw: string, text: string }) {
     const li = ul.createEl("li", { cls: "task-list-item pks-task" });
     const cb = li.createEl("input", { type: "checkbox", cls: "task-list-item-checkbox" });
     const txt = li.createSpan({ cls: "pks-task-text" });
     const show = () => { txt.setText(" " + (t.text.replace(/\[\[([^\]|]+\|)?([^\]]+)\]\]/g, "$2") || "(empty)")); };
     show();
     // keep taps away from the editor around the block (Live Preview would jump into the code block)
-    for (const ev of ["mousedown", "click", "pointerdown", "touchstart"]) li.addEventListener(ev, (e) => e.stopPropagation());
+    for (const ev of ["mousedown", "click", "pointerdown", "touchstart"]) li.addEventListener(ev, (e: Event) => e.stopPropagation());
     // write a change to the task's line; returns false if the line can't be found any more
-    const write = async (fn) => {
+    const write = async (fn: (line: string) => string | null) => {
       let ok = false;
       await this.app.vault.process(file, (data) => {
         const ls = data.split("\n");
@@ -2191,10 +1623,10 @@ class PksHierarchy extends Plugin {
       return ok;
     };
     cb.addEventListener("change", async () => {
-      if (await write((l) => l.replace(/\[ \]/, "[x]"))) li.addClass("is-checked");
+      if (await write((l: string) => l.replace(/\[ \]/, "[x]"))) li.addClass("is-checked");
       else cb.checked = false;
     });
-    txt.addEventListener("click", (e) => {
+    txt.addEventListener("click", (e: MouseEvent) => {
       e.preventDefault();
       if (li.hasClass("is-editing") || li.hasClass("is-checked")) return;
       li.addClass("is-editing");
@@ -2214,17 +1646,17 @@ class PksHierarchy extends Plugin {
         const v = ta.value.replace(/\s*\n\s*/g, " ").trim();
         if (v === t.text.trim()) { close(); return; }
         save.disabled = true;
-        if (await write((l) => setTaskText(l, v))) t.text = taskText(t.raw) ?? v;
+        if (await write((l: string) => setTaskText(l, v))) t.text = taskText(t.raw) ?? v;
         show(); close();
       };
       ta.addEventListener("input", fit);
-      ta.addEventListener("keydown", (ev) => {
+      ta.addEventListener("keydown", (ev: KeyboardEvent) => {
         ev.stopPropagation();
         if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); commit(); }
         else if (ev.key === "Escape") { ev.preventDefault(); close(); }
       });
-      save.addEventListener("click", (ev) => { ev.preventDefault(); commit(); });
-      cancel.addEventListener("click", (ev) => { ev.preventDefault(); close(); });
+      save.addEventListener("click", (ev: MouseEvent) => { ev.preventDefault(); commit(); });
+      cancel.addEventListener("click", (ev: MouseEvent) => { ev.preventDefault(); close(); });
       ta.focus();
       ta.setSelectionRange(ta.value.length, ta.value.length);
       requestAnimationFrame(fit);
@@ -2345,7 +1777,5 @@ function placeSynthesis(box: HTMLElement) {
   else if (box.nextElementSibling) sizer.appendChild(box);
 }
 
-/* ==================== §8 Exports (_core = pure helpers for test/unit.mts) ==================== */
+/* ==================== §8 Exports ==================== */
 export default PksHierarchy;
-/** pure helpers, for the unit tests */
-export const _core = { isParentMatch, shortDay, parseLinkValues, buildGraph, ancestorChain, descendants, parseOptions, toISODate, dayDiff, collectDue, sanitizeName, todayISO, splitFrontmatter, fillTemplate, streamDays, caretOffset, isUntouchedDay, splitQualified, qualifiedName, findNameMatches, findCollisions, aliasList, isStarred, shortcutList, filterPages, relTime, taskText, setTaskText, findTaskLine, taskDue, parseSynthesis, synthesisDrift, bodyLinks, linkingBlocks, synthesisFingerprint, synthesisLinkIndex, synthesisProblems };

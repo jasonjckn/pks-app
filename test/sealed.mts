@@ -9,10 +9,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createKey, IgnoreRules, POLICY, SealedRepo, unclash, type Fs } from "../sealed/engine.mts";
+import { newestChange, parseArgs } from "../sealed/cli.mts";
 import { vaultFs } from "../sealed/plugin/vault-fs.mts";
 import { Scheduler } from "../sealed/plugin/scheduler.mts";
 import { bundleSealed } from "../scripts/build.mts";
-import { normalize, phoneAdapter, place } from "./sealed/world.mts";
+import { GRAIN, normalize, phoneAdapter, place } from "./sealed/world.mts";
 
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pks-sealed-")));
 after(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -29,7 +30,7 @@ async function devices(...posix: boolean[]) {
     const dir = path.join(root, `d${i}`), gitdir = path.join(root, `git${i}`);
     fs.mkdirSync(dir);
     const at = place(p, dir, gitdir, sealed), own = at.fs.promises;
-    const make = (over: (own: Fs["promises"]) => Partial<Fs["promises"]> = () => ({})) => new SealedRepo({ ...at, fs: { promises: { ...own, ...over(own) } } as Fs, key, now: Date.now, ...POLICY });
+    const make = (over: (own: Fs["promises"]) => Partial<Fs["promises"]> = () => ({}), timeGrain?: number) => new SealedRepo({ ...at, fs: { promises: { ...own, ...over(own) } } as Fs, key, now: Date.now, ...POLICY, timeGrain });
     return { dir, gitdir, make, sync: (message?: string) => make().sync({ message }) };
   });
 }
@@ -71,6 +72,63 @@ test("notes are read side by side, and unchanged ones cost git nothing", async (
   assert.deepEqual((await a.make(slow).status()).changed, ["Pages/9.md"]);
   assert.ok(most >= 20, `at most ${most} reads at once`);
   assert.equal(objects.size, 1, "only the edited note is written");
+});
+
+for (const posix of [true, false]) test(`a note that looks as it did when it was last read isn't read again (${posix ? "computer" : "phone"})`, async () => {
+  const [a] = await devices(posix), note = (i: number) => path.join(a.dir, `Pages/${i}.md`), rest = () => new Promise((r) => setTimeout(r, GRAIN * 3));
+  for (let i = 0; i < 5; i++) put(a.dir, `Pages/${i}.md`, `note ${i}\n`);
+  await a.sync();
+  let read: string[] = [];
+  const counted = (own: Fs["promises"]) => ({ readFile: (async (f: string, o?: never) => { if (f.endsWith(".md")) read.push(path.basename(f)); return own.readFile(f, o); }) as Fs["promises"]["readFile"] });
+  const status = async (timeGrain = GRAIN) => { read = []; return (await a.make(counted, timeGrain).status()).changed; };
+
+  assert.deepEqual(await status(2000), []);
+  assert.equal(read.length, 5, "written a moment ago: read, and read again next time");
+  await rest();
+  assert.deepEqual(await status(), []);
+  assert.equal(read.length, 5);
+  assert.deepEqual([await status(), read], [[], []], "quiet since: none is read");
+
+  put(a.dir, "Pages/1.md", "NOTE 1\n"); // the same size
+  assert.deepEqual([await status(), read], [["Pages/1.md"], ["1.md"]]);
+  put(a.dir, "Pages/5.md", "new\n"); fs.rmSync(note(0));
+  assert.deepEqual([await status(), read.sort()], [["Pages/0.md", "Pages/1.md", "Pages/5.md"], ["1.md", "5.md"]]);
+
+  // an edit that leaves the size and the time as they were, made just after a read: the read wasn't trusted
+  const at = Math.floor(Date.now() / 1000), same = (text: string) => { put(a.dir, "Pages/2.md", text); fs.utimesSync(note(2), at, at); };
+  same("first\n");
+  assert.deepEqual((await status(2000)).includes("Pages/2.md"), true);
+  same("again\n");
+  await a.sync();
+  assert.equal(Buffer.from((await a.make().files()).find((f) => f.path === "Pages/2.md")!.data).toString(), "again\n");
+
+  // the record cut short, or not this folder's: everything is read
+  await rest(); await status();
+  assert.deepEqual([await status(), read], [[], []]);
+  const record = path.join(a.gitdir, "seen.json");
+  fs.writeFileSync(record, fs.readFileSync(record, "utf8").slice(0, -20));
+  assert.deepEqual(await status(), []);
+  assert.equal(read.length, 5);
+  assert.deepEqual([await status(), read], [[], []], "and written again");
+});
+
+test("a phone that can't say a note's times still syncs it, by reading it", async () => {
+  const [a, b] = await devices(false, true), blind = (own: Fs["promises"]) => ({ stat: (async (f: string) => { if (f.endsWith(".md")) throw new Error("no times"); return own.stat(f); }) as Fs["promises"]["stat"] });
+  put(a.dir, "n.md", "one\n"); await a.make(blind).sync();
+  await new Promise((r) => setTimeout(r, GRAIN * 3));
+  put(a.dir, "n.md", "two\n"); await a.make(blind, GRAIN).sync(); await b.sync();
+  assert.equal(get(b.dir, "n.md"), "two\n");
+});
+
+test("on a computer, a note put back to its old size and time is still noticed: its change time moved", async () => {
+  const [a] = await devices(true), file = path.join(a.dir, "n.md");
+  put(a.dir, "n.md", "first\n"); await a.sync();
+  await new Promise((r) => setTimeout(r, GRAIN * 3));
+  assert.deepEqual((await a.make(undefined, GRAIN).status()).changed, []);
+  const { atime, mtime } = fs.statSync(file, { bigint: true });
+  fs.writeFileSync(file, "again\n");
+  const back = fs.openSync(file, "r+"); fs.futimesSync(back, Number(atime) / 1000, Number(mtime) / 1000); fs.closeSync(back);
+  assert.deepEqual((await a.make(undefined, GRAIN).status()).changed, ["n.md"]);
 });
 
 test("the same merge on every device, whatever order the files arrive in", async () => {
@@ -288,6 +346,23 @@ test("open, edit on both sides, sync", async () => {
   assert.ok(fs.statSync(path.join(a, "Pages/Globex.md")).mode & 0o100);
   const all = spawnSync("sh", ["-c", "git log --all --format=fuller; git ls-tree -r main --name-only; git cat-file --batch-all-objects --batch"], { cwd: up, env, encoding: "latin1", maxBuffer: 1 << 28 }).stdout;
   assert.ok(all.length > 500 && !/Rivera|Globex|from b|Pages/.test(all));
+});
+
+test("arguments, and a change's time is when it happened, not the file's mtime", () => {
+  assert.deepStrictEqual(parseArgs(["--vault", "v"]), { vault: "v", leave: false, settle: 3, quiet: 60, commitAfter: 600, timeout: 20, now: null });
+  assert.equal(parseArgs(["--vault", "v", "--settle", "0.3", "--leave"]).settle, 0.3);
+  assert.throws(() => parseArgs(["--vault", "v", "--quiet", "x"]));
+  assert.throws(() => parseArgs(["--vault", "v", "--prefix", "p"]), /unknown argument/);
+  assert.throws(() => parseArgs([]));
+  const dir = dirOf(), started = Date.now() - 2000, old = new Date(Date.now() - 3600_000);
+  put(dir, "Pages/Ideas.md", "Ideas\n"); put(dir, "Pages/Globex.md", "Globex\n");
+  fs.utimesSync(path.join(dir, "Pages/Ideas.md"), old, old); // as `cp -p` or an unzip leaves it
+  assert.ok(newestChange(dir, ["Pages/Ideas.md"]) >= started, "a copied-in file with an old mtime");
+  fs.renameSync(path.join(dir, "Pages/Ideas.md"), path.join(dir, "Pages/Ideas (old).md"));
+  assert.ok(newestChange(dir, ["Pages/Ideas (old).md"]) >= started, "a rename keeps the mtime");
+  fs.rmSync(path.join(dir, "Pages/Globex.md"));
+  assert.ok(newestChange(dir, ["Pages/Globex.md"]) >= started, "a file that is gone: its folder's time");
+  assert.equal(newestChange(dir, []), -Infinity);
 });
 
 test("timer: waits on a recent edit, commits an old one; leave with nothing to send stays offline", async () => {

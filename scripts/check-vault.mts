@@ -1,14 +1,14 @@
 /* Check a PKS vault: every parent: link resolves, Home is the only root, no two pages share a name
  * or alias, [[links]] name pages exactly (links to pages not made yet are allowed), and (when the vault's CLAUDE.md has a ## Routing table) that the
- * table and the vault's sections and .claude/skills match. Uses the plugin's own helpers from the
- * vault's installed main.js (what the phone runs), or --plugin FILE.
+ * table and the vault's sections and .claude/skills match. The rules are the plugin's own
+ * (plugin/src/core.ts), at this checkout's version.
  * When the vault has a `.synthesis/` folder, also that every page `--synthesis-min` notes (default 2)
  * link to has a synthesis there, as does every `--synthesis-types` page (default `topic`) that any note
  * links to, and that each is current (same notes, same linking bullets).
- * When it has a `.synthesis/_index.md` (a catalog an agent reads first), also that it lists every page once.
- *   node scripts/check-vault.mts <vault> [--plugin main.js] [--synthesis-min N] [--synthesis-ignore "Filed by Claude"] [--synthesis-types topic]
- * Frontmatter is read with a real YAML parser (the `yaml` package), so a page whose frontmatter
- * Obsidian can't read (bad YAML, a duplicate key, an unquoted [[link]]) fails instead of passing.
+ * When it has a `.synthesis/_index.md` (a catalog an agent reads first), also that every page has a
+ * `summary:` and the index is exactly what scripts/build-index.mts makes from the pages.
+ *   node scripts/check-vault.mts <vault> [--synthesis-min N] [--synthesis-ignore "Filed by Claude"] [--synthesis-types topic]
+ * Frontmatter that Obsidian can't read (bad YAML, a duplicate key, an unquoted [[link]]) fails too.
  * When the vault has `.obsidian/plugin-pins.json` (scripts/plugin-pins.mts), also that every enabled
  * plugin has an entry there and each pinned plugin's files match their SHA-256.
  * Node's built-in test runner; exit 1 on any failure. */
@@ -17,51 +17,21 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import fs from "node:fs";
 import { builtinModules } from "node:module";
-import { noteFiles } from "../reminders/reminders.mts";
-import { readNotes, loadCore } from "./plugin-core.mts";
+import * as core from "../plugin/src/core.ts";
+import type { PageInfo } from "../plugin/src/core.ts";
+import { frontmatter, pagePaths, readNotes } from "./vault.mts";
+import { buildIndex } from "./build-index.mts";
 import { readPins, isPin, pinProblems } from "./plugin-pins.mts";
-import { parseDocument } from "yaml";
-
-/** The part of the plugin's `_core` these tests use (the full types are in pks-app's plugin/src/main.ts). */
-type PageInfo = { path: string, name: string, type: string, parents: string[], aliases: string[] };
-type Core = {
-  parseLinkValues(v: unknown): string[];
-  aliasList(a: unknown): string[];
-  buildGraph(pages: PageInfo[]): { roots: string[], byPath: Map<string, PageInfo>, children: Map<string, string[]> };
-  findCollisions(pages: PageInfo[]): { key: string, names: string[] }[];
-  taskDue(text: string): { date: string, time: string, text: string } | null;
-  synthesisLinkIndex?(notes: { path: string, name: string, text: string }[], opts: { min: number, ignoreHeadings: string[] }): Map<string, { all: string[], counted: number }>;
-  synthesisProblems?(notes: { path: string, name: string, text: string }[], pages: Set<string>, files: Map<string, string>, opts: { min: number, ignoreHeadings: string[] }): string[];
-};
 
 const args = process.argv.slice(2);
 const opt = (k: string) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
-const vaultArg = args.find((a, i) => !a.startsWith("-") && args[i - 1] !== "--plugin");
-if (!vaultArg) { console.error("usage: node scripts/check-vault.mts <vault> [--plugin main.js]"); process.exit(2); }
+const vaultArg = args.find((a, i) => !a.startsWith("-") && !(args[i - 1] ?? "").startsWith("--"));
+if (!vaultArg) { console.error("usage: node scripts/check-vault.mts <vault>"); process.exit(2); }
 const vault = path.resolve(vaultArg);
-/* the plugin's pure helpers: the vault's installed copy (what the phone runs) unless --plugin */
-const core = loadCore(vault, opt("--plugin")) as unknown as Core; // typed loosely: an older installed plugin may lack newer helpers
-
-/** Vault-relative paths of every page: the notes the reminders scan (the plugin's isNote rule) minus daily notes. */
-const pages = noteFiles(vault).filter((p) => !p.startsWith("Daily/"));
+const pages = pagePaths(vault);
 const byName = new Map(pages.map(p => [path.basename(p, ".md"), p]));
 
-/** A page's frontmatter as YAML: its data ({} without one) and what's wrong with it. A `[[link]]`
- * left unquoted is YAML for a list in a list, which Obsidian doesn't read as a link either. */
-function frontmatter(p: string): { data: Record<string, unknown>, problems: string[] } {
-  const txt = fs.readFileSync(path.join(vault, p), "utf8");
-  const fm = /^---\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/.exec(txt);
-  if (!fm || !fm[1]) return { data: {}, problems: [] };
-  const doc = parseDocument(fm[1], { prettyErrors: false });
-  const problems = doc.errors.map((e) => `${p}: frontmatter: ${e.message.split("\n")[0]}`);
-  const data = doc.toJS() ?? {};
-  if (typeof data !== "object" || Array.isArray(data)) return { data: {}, problems: [...problems, `${p}: frontmatter is not a list of key: value lines`] };
-  for (const [k, v] of Object.entries(data)) {
-    if ((Array.isArray(v) ? v : [v]).some((x) => Array.isArray(x))) problems.push(`${p}: frontmatter ${k}: an unquoted [[link]]; write it as "[[…]]"`);
-  }
-  return { data, problems };
-}
-const fms = new Map(pages.map((p) => [p, frontmatter(p)]));
+const fms = new Map(pages.map((p) => [p, frontmatter(vault, p)]));
 
 /** Frontmatter of every page, parents resolved to paths; throws on a parent that names no page. */
 function readPages() {
@@ -207,38 +177,33 @@ test("plugins: every enabled plugin is pinned or ours, and pinned files match", 
  * scripts/synthesis-inputs.mts). Same helpers as the plugin's panel. */
 const synthDir = path.join(vault, ".synthesis");
 test("vault: pages linked from enough notes have a synthesis, and every synthesis is current", { skip: !fs.existsSync(synthDir) && "no .synthesis/ folder" }, () => {
-  assert.ok(core.synthesisProblems, "the plugin is older than 0.15.0 (no synthesisProblems); update it or pass --plugin");
   const files = new Map(fs.readdirSync(synthDir).filter(f => f.endsWith(".md") && !f.startsWith("_"))
     .map(f => [f.slice(0, -3), fs.readFileSync(path.join(synthDir, f), "utf8")] as [string, string]));
   const min = Number(opt("--synthesis-min") ?? 2);
   const ignore = opt("--synthesis-ignore") ?? "Filed by Claude";
-  assert.deepStrictEqual(core.synthesisProblems!(readNotes(vault), new Set(byName.keys()), files, { min, ignoreHeadings: [ignore] }), []);
+  assert.deepStrictEqual(core.synthesisProblems(readNotes(vault), new Set(byName.keys()), files, { min, ignoreHeadings: [ignore] }), []);
 });
 
 /* A topic page (a subject an import is mainly about) is made to hold a synthesis, so it needs one
  * as soon as one note links to it, not only once the --synthesis-min notes do. */
 test("vault: topic pages that notes link to have a synthesis", { skip: !fs.existsSync(synthDir) && "no .synthesis/ folder" }, () => {
-  assert.ok(core.synthesisLinkIndex, "the plugin is older than 0.15.0 (no synthesisLinkIndex); update it or pass --plugin");
   const types = (opt("--synthesis-types") ?? "topic").split(",").map(t => t.trim());
-  const idx = core.synthesisLinkIndex!(readNotes(vault), { min: 0, ignoreHeadings: [opt("--synthesis-ignore") ?? "Filed by Claude"] });
+  const idx = core.synthesisLinkIndex(readNotes(vault), { min: 0, ignoreHeadings: [opt("--synthesis-ignore") ?? "Filed by Claude"] });
   const missing = readPages().filter(p => types.includes(p.type) && (idx.get(p.name)?.counted || 0) > 0 && !fs.existsSync(path.join(synthDir, p.name + ".md")))
     .map(p => `${p.name}: a ${p.type} page notes link to, with no synthesis`);
   assert.deepStrictEqual(missing, []);
 });
 
-/* The index is read to find pages, so a page it leaves out is one a question can miss. A line is
- * `- [[Page]] · what it is`; which heading it sits under is up to the vault. */
+/* The index is read to find pages, so a page it leaves out, or describes wrongly, is one a question
+ * can miss. It is made from the pages (scripts/build-index.mts), so the check is: made lately? */
 const indexPath = path.join(synthDir, "_index.md");
-test("vault: .synthesis/_index.md lists every page once, with a summary", { skip: !fs.existsSync(indexPath) && "no .synthesis/_index.md" }, () => {
-  const lines = [...fs.readFileSync(indexPath, "utf8").matchAll(/^\s*- \[\[([^\]|#]+)\]\](.*)$/gm)].map((m) => ({ name: m[1].trim(), rest: m[2] }));
-  const count = new Map<string, number>();
-  for (const l of lines) count.set(l.name, (count.get(l.name) ?? 0) + 1);
-  assert.deepStrictEqual([
-    ...[...byName.keys()].filter((n) => !count.has(n)).map((n) => `${n}: not in the index; add its line`),
-    ...[...count].filter(([n]) => !byName.has(n)).map(([n]) => `${n}: in the index, but no such page`),
-    ...[...count].filter(([, c]) => c > 1).map(([n, c]) => `${n}: in the index ${c} times`),
-    ...lines.filter((l) => !/^ · \S/.test(l.rest)).map((l) => `${l.name}: no " · summary" on its line`),
-  ], []);
+test("vault: every page has a summary, and .synthesis/_index.md is what build-index makes from them", { skip: !fs.existsSync(indexPath) && "no .synthesis/_index.md" }, () => {
+  const { text, problems } = buildIndex(vault);
+  assert.deepStrictEqual(problems, []);
+  const has = fs.readFileSync(indexPath, "utf8").split("\n"), want = text.split("\n");
+  const hint = `the index is out of date: run node scripts/build-index.mts ${vaultArg}`;
+  assert.deepStrictEqual({ extra: has.filter((l) => !want.includes(l)), missing: want.filter((l) => !has.includes(l)) }, { extra: [], missing: [] }, hint);
+  assert.ok(has.join("\n") === text, `${hint} (the same lines, in another order)`);
 });
 
 // Phone and Mac load the same committed plugins and settings, so a plugin that can't run on mobile

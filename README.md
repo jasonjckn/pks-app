@@ -88,7 +88,7 @@ once, a minute after start, which a quick visit on a phone never reaches. Nothin
 
 ```sh
 .claude/setup.sh      # npm packages, pinned tools in .tools/, xvfb, the pre-commit hook
-npm test              # type check, build dist/, unit and property tests, then the sync tests
+npm test              # type check, build dist/, unit and property tests, then the encrypted sync's tests
 npm run coverage      # the same, with a line/branch coverage table
 npm run e2e           # the plugins in the real Obsidian desktop app: 5 apps side by side (Linux: under xvfb)
 npm run e2e:serial    # the same checks in one app, in order
@@ -97,6 +97,9 @@ node scripts/screenshots.mts   # the README's screenshots, from a made-up demo v
 
 - `plugin/src/main.ts` is the plugin: strict TypeScript, bundled by esbuild (`scripts/build.mts`)
   into `dist/main.js`, unminified so errors on a phone point at readable code.
+- `plugin/src/core.ts` holds its rules that need no Obsidian (the hierarchy, tasks and due dates,
+  name clashes, what counts as a note, synthesis fingerprints). The plugin bundles it, and the vault
+  checks and the reminders import the same file, so a vault is judged by one set of rules everywhere.
 - Tests are TypeScript run directly by Node 26 (type stripping: erasable syntax only). Node 26 is
   needed for Temporal (reminders); in a cloud session `.claude/setup.sh` puts a pinned one on PATH.
 - On a Mac, e2e uses a background copy of the installed Obsidian, which must be the version in `scripts/versions.json`.
@@ -116,11 +119,12 @@ Everything a vault runs is code here, so a vault repo holds only notes and setti
 
 - **Reminders** (`reminders/`): a GitHub composite action. A task line ending in
   `due: YYYY-MM-DD [HH:MM]` sends an [ntfy](https://ntfy.sh) push on that day, then daily until
-  it is checked off, and can mirror to a Google Calendar. A vault's workflow pins a release:
+  it is checked off, and can mirror to a Google Calendar. A vault's workflow pins a release
+  (`<release>` below is a tag from this repo's Releases page, such as `0.17.2`):
 
   ```yaml
   - uses: actions/checkout@v4
-  - uses: jasonjckn/pks-app/reminders@0.13.0
+  - uses: jasonjckn/pks-app/reminders@<release>
     with:
       ntfy-topic: ${{ secrets.NTFY_TOPIC }}
       vault-name: my-vault
@@ -134,26 +138,6 @@ Everything a vault runs is code here, so a vault repo holds only notes and setti
   `transcribe <audio> [--timestamps]` (English speech, NVIDIA Parakeet TDT 0.6B v2 through
   sherpa-onnx's Node addon, about 18x real time on 4 CPU cores). Needs ffmpeg, ImageMagick and
   poppler. `npm run media-selftest` runs them on real files (downloads the 480 MB model; not in CI).
-- **Sync** (`sync/sync.mts`): keeps a computer's clone of a vault in step with its upstream so
-  that one sitting becomes one commit, pushed when the caller says the user has left, with pulls
-  in between. `node sync/sync.mts --vault DIR [--prefix TEXT] [--leave] [--settle S] [--quiet S]
-  [--commit-after S] [--timeout S] [--now ISO]`. Without `--leave` (timer mode, every minute or
-  so) it waits while an uncommitted file changed in the last `--quiet` s (60), commits only what
-  a pull needs or what is `--commit-after` s old (600), pulls and pushes. `--leave` waits for
-  autosave to settle (`--settle`, 3 s), commits everything as `<prefix>: <pages>` (`edits: Globex,
-  2026-01-01 +2`), pulls and pushes; with nothing to send it touches no network. Change times are
-  ctimes; `--now` moves the clock for tests. It rebases, never merges, never stashes and never
-  leaves a conflict; `--timeout` (20 s) bounds the whole run. Exit status: 0 done or waiting,
-  1 other failure (offline, merge in progress, out of time), 2 conflict (local commits kept
-  unpushed), 3 push failed. The caller supplies the schedule, the "left" signal, a lock (it
-  assumes one run at a time: `lockf`, `flock`) and any notifications. The file is self-contained
-  (Node built-ins only), so a machine can fetch it at a pinned commit and run it with Node and
-  git alone:
-
-  ```sh
-  curl -fsSL -o sync.mts https://raw.githubusercontent.com/jasonjckn/pks-app/<commit>/sync/sync.mts
-  node sync.mts --vault ~/vault --prefix "laptop edits" --leave
-  ```
 - **`scripts/check-vault.mts <vault>`**: the vault's own rules (frontmatter is YAML Obsidian reads, every page has a parent, only
   Home is a root, no two pages share a name or alias, links name pages exactly (a link to a page that doesn't
   exist yet is allowed: Obsidian creates it when tapped), attachments exist, Routing table matches
@@ -161,7 +145,12 @@ Everything a vault runs is code here, so a vault repo holds only notes and setti
   with a `.synthesis/` folder, a synthesis for every page that 2+ notes link to (`--synthesis-min`),
   each current: the same notes link to the page and their linking bullets match the fingerprints
   `scripts/synthesis-inputs.mts <vault> <page>` wrote; and, when there is a `.synthesis/_index.md`,
-  that it lists every page once as `- [[Page]] · summary`).
+  that every page has a `summary:` and the index is what `build-index` makes).
+- **`scripts/build-index.mts <vault>`**: writes `.synthesis/_index.md`, the catalog an agent reads
+  first: every page on one line, in the hierarchy's order, as `- [[Page]] · summary · also: aliases
+  · N notes · date`. It is made from each page's frontmatter (`summary:`, `aliases:`, `parent:`) and
+  its synthesis file, so it can't drift from the pages; run it after adding, renaming or
+  re-describing a page.
 - **`scripts/check-public.mts <vault>`**: the privacy scan on this repo with the vault's page
   names as a denylist; run it before pushing here.
 
