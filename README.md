@@ -160,7 +160,8 @@ Everything a vault runs is code here, so a vault repo holds only notes and setti
   CLAUDE.md when the vault has one, source pages named `<Author> – <Title> (<date>)`, and, in a vault
   with a `.synthesis/` folder, a synthesis for every page that 2+ notes link to (`--synthesis-min`),
   each current: the same notes link to the page and their linking bullets match the fingerprints
-  `scripts/synthesis-inputs.mts <vault> <page>` wrote).
+  `scripts/synthesis-inputs.mts <vault> <page>` wrote; and, when there is a `.synthesis/_index.md`,
+  that it lists every page once as `- [[Page]] · summary`).
 - **`scripts/check-public.mts <vault>`**: the privacy scan on this repo with the vault's page
   names as a denylist; run it before pushing here.
 

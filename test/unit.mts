@@ -523,6 +523,26 @@ test("check-vault: a topic page needs a synthesis from its first linking note", 
   assert.equal(run().status, 0, "with its synthesis");
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test("check-vault: the synthesis index lists every page once, with a summary", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-"));
+  fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
+  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp, "--plugin", path.join(root, "dist/main.js")], { encoding: "utf8" });
+  const names = fs.readdirSync(path.join(tmp, "Pages")).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3));
+  const write = (lines: string[]) => fs.writeFileSync(path.join(tmp, ".synthesis/_index.md"), `# Index\n\n## All\n${lines.join("\n")}\n`);
+  fs.mkdirSync(path.join(tmp, ".synthesis"));
+  const all = names.map((n) => `- [[${n}]] · a page, see [[Elsewhere]]`);
+  write(all);
+  const ok = run();
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  write([...all.slice(1), all[1], "- [[Gone]] · deleted since", `- [[${names[2]}]]`]);
+  const r = run(), out = r.stdout + r.stderr;
+  assert.equal(r.status, 1);
+  for (const want of [`${names[0]}: not in the index`, `${names[1]}: in the index 2 times`, "Gone: in the index, but no such page", `${names[2]}: no " · summary"`]) {
+    assert.ok(out.includes(want) || out.includes(want.replaceAll('"', '\\"')), `${want}\n${out}`);
+  }
+  fs.rmSync(tmp, { recursive: true });
+});
 test("check-public: denylist keeps private names, leaves out hubs and one-word topic notes", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-vault-"));
   fs.mkdirSync(path.join(tmp, "Pages"));
