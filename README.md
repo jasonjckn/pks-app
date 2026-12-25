@@ -145,7 +145,12 @@ Everything a vault runs is code here, so a vault repo holds only notes and setti
   with a `.synthesis/` folder, a synthesis for every page that 2+ notes link to (`--synthesis-min`),
   each current: the same notes link to the page and their linking bullets match the fingerprints
   `scripts/synthesis-inputs.mts <vault> <page>` wrote; and, when there is a `.synthesis/_index.md`,
-  that it lists every page once as `- [[Page]] · summary`).
+  that every page has a `summary:` and the index is what `build-index` makes).
+- **`scripts/build-index.mts <vault>`**: writes `.synthesis/_index.md`, the catalog an agent reads
+  first: every page on one line, in the hierarchy's order, as `- [[Page]] · summary · also: aliases
+  · N notes · date`. It is made from each page's frontmatter (`summary:`, `aliases:`, `parent:`) and
+  its synthesis file, so it can't drift from the pages; run it after adding, renaming or
+  re-describing a page.
 - **`scripts/check-public.mts <vault>`**: the privacy scan on this repo with the vault's page
   names as a denylist; run it before pushing here.
 

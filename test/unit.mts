@@ -16,6 +16,7 @@ import { denylist } from "../scripts/check-public.mts";
 import { newVault } from "../scripts/new-vault.mts";
 import { sha256 } from "../scripts/plugin-pins.mts";
 import { needsE2e } from "../scripts/e2e-needed.mts";
+import { indexText } from "../scripts/build-index.mts";
 import * as rem from "../reminders/reminders.mts";
 import * as media from "../media/media.mts";
 
@@ -513,23 +514,58 @@ test("check-vault: a topic page needs a synthesis from its first linking note", 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-test("check-vault: the synthesis index lists every page once, with a summary", () => {
+test("index: the hierarchy's order, sections, other names, synthesis counts", () => {
+  const page = (name: string, parent: string | null, summary = `about ${name}`, aliases: string[] = []) => ({ name, parents: parent ? [parent] : [], aliases, summary });
+  const text = indexText([
+    page("Home", null), page("Ideas", "Home"), page("Work", "Home"), page("Globex", "Work", "a client", ["Globex Corp", "GX"]),
+    page("Sam Rivera", "Globex"), page("Admin", "Home"), page("Bills 10", "Admin"), page("Bills 9", "Admin"),
+    page("Stray", null, ""), page("Loop A", "Loop B"), page("Loop B", "Loop A"), page("Orphan", "No such page", "two\n lines"),
+  ], new Map([["Globex", { notes: 3, updated: "2026-01-05" }], ["Sam Rivera", { notes: 1, updated: "2026-01-06" }]]));
+  assert.equal(text.split("\n").slice(3).join("\n"), `
+## Home
+- [[Home]] · about Home
+- [[Ideas]] · about Ideas
+
+## Admin
+- [[Admin]] · about Admin
+  - [[Bills 9]] · about Bills 9
+  - [[Bills 10]] · about Bills 10
+
+## Work
+- [[Work]] · about Work
+  - [[Globex]] · a client · also: Globex Corp, GX · 3 notes · 2026-01-05
+    - [[Sam Rivera]] · about Sam Rivera · 1 note · 2026-01-06
+
+## Unfiled
+- [[Orphan]] · two lines
+- [[Stray]] · (no summary)
+- [[Loop A]] · about Loop A
+  - [[Loop B]] · about Loop B
+`);
+  assert.match(indexText([page("A", null), page("B", null)]), /\n## Pages\n- \[\[A\]\] · about A\n- \[\[B\]\] · about B\n$/, "a vault without a hierarchy");
+});
+test("check-vault: with an index, every page needs a summary and the index must be what build-index makes", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pks-"));
   fs.cpSync(path.join(root, "test/e2e-vault"), tmp, { recursive: true });
-  const run = () => spawnSync(process.execPath, [path.join(root, "scripts/check-vault.mts"), tmp], { encoding: "utf8" });
-  const names = fs.readdirSync(path.join(tmp, "Pages")).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3));
-  const write = (lines: string[]) => fs.writeFileSync(path.join(tmp, ".synthesis/_index.md"), `# Index\n\n## All\n${lines.join("\n")}\n`);
-  fs.mkdirSync(path.join(tmp, ".synthesis"));
-  const all = names.map((n) => `- [[${n}]] · a page, see [[Elsewhere]]`);
-  write(all);
-  const ok = run();
-  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-  write([...all.slice(1), all[1], "- [[Gone]] · deleted since", `- [[${names[2]}]]`]);
-  const r = run(), out = r.stdout + r.stderr;
-  assert.equal(r.status, 1);
-  for (const want of [`${names[0]}: not in the index`, `${names[1]}: in the index 2 times`, "Gone: in the index, but no such page", `${names[2]}: no " · summary"`]) {
-    assert.ok(out.includes(want) || out.includes(want.replaceAll('"', '\\"')), `${want}\n${out}`);
-  }
+  const node = (script: string) => spawnSync(process.execPath, [path.join(root, "scripts", script), tmp], { encoding: "utf8" });
+  const check = () => { const r = node("check-vault.mts"); return { status: r.status, out: r.stdout + r.stderr }; };
+  assert.equal(check().status, 0, "no index: summaries aren't asked for");
+  const first = node("build-index.mts");
+  assert.equal(first.status, 1);
+  assert.match(first.stderr, /Pages\/Globex\.md: no summary: in its frontmatter/);
+  assert.match(check().out, /Pages\/Globex\.md: no summary/);
+  const pages = fs.readdirSync(path.join(tmp, "Pages")).filter((f) => f.endsWith(".md")).map((f) => path.join(tmp, "Pages", f));
+  for (const f of pages) fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(/^---\n/, `---\nsummary: "what ${path.basename(f, ".md")} is: here"\n`));
+  assert.equal(node("build-index.mts").status, 0);
+  assert.match(node("build-index.mts").stdout, /already current/);
+  const ok = check();
+  assert.equal(ok.status, 0, ok.out);
+  const index = fs.readFileSync(path.join(tmp, ".synthesis/_index.md"), "utf8");
+  assert.ok(pages.every((f) => index.split(`[[${path.basename(f, ".md")}]]`).length === 2), "every page once");
+  fs.writeFileSync(pages[0], fs.readFileSync(pages[0], "utf8").replace(/^summary: .*$/m, 'summary: "something else"'));
+  const stale = check();
+  assert.equal(stale.status, 1);
+  assert.match(stale.out, /the index is out of date: run node scripts\/build-index\.mts/);
   fs.rmSync(tmp, { recursive: true });
 });
 test("check-public: denylist keeps private names, leaves out hubs and one-word topic notes", () => {
