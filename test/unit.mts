@@ -14,7 +14,9 @@ import * as core from "../plugin/src/core.ts";
 import { scanText, pathFindings, scan, mask } from "../scripts/privacy-scan.mts";
 import { denylist } from "../scripts/check-public.mts";
 import { newVault } from "../scripts/new-vault.mts";
-import { sha256 } from "../scripts/plugin-pins.mts";
+import { sha256, pinProblems, readPins, type Pin } from "../scripts/plugin-pins.mts";
+import { choose, installPlugin } from "../scripts/install-plugin.mts";
+import { pluginFiles, pluginRow } from "../scripts/build.mts";
 import { needsE2e } from "../scripts/e2e-needed.mts";
 import { indexText } from "../scripts/build-index.mts";
 import * as rem from "../reminders/reminders.mts";
@@ -227,6 +229,68 @@ test("new vault: template, today's Home, three plugins", { skip: !fs.existsSync(
   const pins = JSON.parse(fs.readFileSync(path.join(dir, ".obsidian/plugin-pins.json"), "utf8"));
   for (const id of enabled) assert.ok(pins[id], `${id} has a pin entry`);
   assert.throws(() => newVault(dir), /not empty/);
+});
+/** A temp vault with a made-up plugin-pins.json, and what an install into it must leave alone. */
+function pinnedVault() {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), "pks-install-")), pinsFile = path.join(vault, ".obsidian/plugin-pins.json");
+  const other: Pin = { repo: "https://example.com/globex", commit: "a".repeat(40), from: "https://example.com/globex/a", files: { "main.js": "1", "manifest.json": "2" } };
+  fs.mkdirSync(path.join(vault, ".obsidian"));
+  fs.writeFileSync(pinsFile, JSON.stringify({ "pks-hierarchy": { unpinned: "ours" }, globex: other }, null, 2) + "\n");
+  return { vault, pinsFile, other };
+}
+test("install plugin: files and pin written, the rest of the vault untouched, a changed byte is named", async () => {
+  const { vault, pinsFile, other } = pinnedVault(), dir = path.join(vault, ".obsidian/plugins/pks-hierarchy"), commit = "b".repeat(40);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "data.json"), '{"mine":1}');
+  const files = await pluginFiles("pks-hierarchy");
+  installPlugin({ vault, id: "pks-hierarchy", commit, files });
+  const text = fs.readFileSync(pinsFile, "utf8"), pins = readPins(pinsFile), pin = pins["pks-hierarchy"] as Pin;
+  assert.deepStrictEqual(pinProblems(dir, pin), []);
+  assert.deepStrictEqual({ ...pin, files: Object.keys(pin.files).sort() }, { repo: "https://github.com/jasonjckn/pks-app", commit,
+    from: `https://github.com/jasonjckn/pks-app/tree/${commit}`, files: ["main.js", "manifest.json", "styles.css"] });
+  assert.deepStrictEqual(Object.keys(pins), ["pks-hierarchy", "globex"]);
+  assert.deepStrictEqual(pins.globex, other);
+  assert.equal(text, JSON.stringify(pins, null, 2) + "\n");
+  assert.equal(fs.readFileSync(path.join(dir, "data.json"), "utf8"), '{"mine":1}');
+  for (const f of Object.keys(files)) assert.ok(fs.readFileSync(path.join(dir, f)).equals(fs.readFileSync(path.join(root, "dist", f))), `${f} is what build.mts writes`);
+  assert.ok(!fs.existsSync(path.join(vault, ".obsidian/community-plugins.json")), "never turns a plugin on");
+
+  const all = () => fs.readdirSync(dir).sort().map((f) => [f, sha256(path.join(dir, f))]), before = all();
+  installPlugin({ vault, id: "pks-hierarchy", commit, files });
+  assert.deepStrictEqual(all(), before);
+  assert.equal(fs.readFileSync(pinsFile, "utf8"), text);
+
+  fs.appendFileSync(path.join(dir, "main.js"), " ");
+  const bad = pinProblems(dir, pin);
+  assert.equal(bad.length, 1);
+  assert.match(bad[0], /^main\.js: sha256/);
+});
+test("install plugin: one without styles.css; an unknown id is refused", async () => {
+  const { vault, pinsFile } = pinnedVault(), files = await pluginFiles("sealed-sync");
+  installPlugin({ vault, id: "sealed-sync", commit: "b".repeat(40), files });
+  const pin = readPins(pinsFile)["sealed-sync"] as Pin;
+  assert.deepStrictEqual(Object.keys(pin.files).sort(), ["main.js", "manifest.json"]);
+  assert.deepStrictEqual(pinProblems(path.join(vault, ".obsidian/plugins/sealed-sync"), pin), []);
+  for (const id of ["globex", "constructor"]) assert.throws(() => pluginRow(id), /there is pks-hierarchy, sealed-sync/);
+});
+test("install plugin: only the reviewed commit, and only forward from the pinned one", () => {
+  const head = "b".repeat(40), old = "a".repeat(40);
+  const pin = (commit: string): Pin => ({ repo: "r", commit, from: "f", files: {} });
+  const base = { pin: pin(old), problems: [] as string[], head, ancestor: true };
+  assert.deepStrictEqual(choose(base), { go: "review" });
+  assert.deepStrictEqual(choose({ ...base, pin: null, ancestor: false }), { go: "review" });
+  assert.deepStrictEqual(choose({ ...base, reviewed: head }), { go: "install" });
+  assert.deepStrictEqual(choose({ ...base, pin: null, ancestor: false, reviewed: head }), { go: "install" });
+  for (const reviewed of [old, head.slice(0, 8), ""]) assert.equal(choose({ ...base, reviewed }).go, "refuse", `--reviewed "${reviewed}"`);
+  for (const reviewed of [undefined, head]) {
+    const c = choose({ ...base, ancestor: false, reviewed });
+    assert.ok(c.go === "refuse" && /not in the history/.test(c.why), "rewritten history");
+  }
+  assert.deepStrictEqual(choose({ ...base, pin: pin(head) }), { go: "already" });
+  // pinned to HEAD, but a file was changed: back through the review, then installed again
+  const changed = { ...base, pin: pin(head), problems: ["main.js: missing"] };
+  assert.deepStrictEqual(choose(changed), { go: "review" });
+  assert.deepStrictEqual(choose({ ...changed, reviewed: head }), { go: "install" });
 });
 
 /* ---- reminders (reminders/reminders.mts, run by a vault through reminders/action.yml) ---- */

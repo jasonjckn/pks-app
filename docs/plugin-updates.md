@@ -31,30 +31,31 @@ release's files (nothing compares them with the source), and BRAT, which has the
 
 For a vault whose sync carries `.obsidian/plugins`. The plugin's files are part of the vault, built from a commit
 you chose, and `.obsidian/plugin-pins.json` records that commit and each file's SHA-256. Sealed Sync, which has no
-releases, is also installed by copying a build into the vault.
+releases, installs the same way (`--plugin sealed-sync`).
 
-1. **Review** what changed since the pinned commit: `git diff <pinned commit> <new commit>`. For commits you didn't
-   write, do this before checking them out or running anything from them.
-2. **Build** at the new commit, in a clean checkout: `npm ci && npm run build`.
-3. **Copy** `main.js`, `manifest.json` and `styles.css` from `dist/` into `<vault>/.obsidian/plugins/pks-hierarchy/`.
-4. **Pin** them: the `pks-hierarchy` entry in `<vault>/.obsidian/plugin-pins.json` (hashes: `shasum -a 256 dist/*`):
+1. **Review** what changed since the pinned commit. For commits you didn't write, fetch them and read
+   `git diff <pinned commit> origin/main` before checking them out or running anything from them. Then, in a clean
+   checkout of a commit that is on `origin/main`, after `npm ci`:
 
-   ```json
-   "pks-hierarchy": {
-     "repo": "https://github.com/jasonjckn/pks-app",
-     "commit": "<full SHA>",
-     "from": "https://github.com/jasonjckn/pks-app/tree/<full SHA>",
-     "files": { "main.js": "<sha256>", "manifest.json": "<sha256>", "styles.css": "<sha256>" }
-   }
+   ```sh
+   node scripts/install-plugin.mts --plugin pks-hierarchy --vault <vault>
    ```
-5. **Check**: `node scripts/check-vault.mts <vault>` fails if a pinned file differs.
-6. Let the vault sync, then restart Obsidian on each device. It reads a plugin's code only when it starts or when
+
+   This installs nothing: it lists the commits and files changed since the pinned commit, and the commands that show
+   the full diff and install it. The first time there is no pinned commit to compare with.
+2. **Install** the commit you read, by its full SHA; any other is refused:
+
+   ```sh
+   node scripts/install-plugin.mts --plugin pks-hierarchy --vault <vault> --reviewed <full SHA>
+   ```
+
+   It builds the plugin, writes its files into `<vault>/.obsidian/plugins/pks-hierarchy/` (your settings there stay)
+   and pins them in `plugin-pins.json`. It doesn't turn the plugin on: the first time, do that in Obsidian.
+3. **Check**: `node scripts/check-vault.mts <vault>` fails if a pinned file differs.
+4. Let the vault **sync**, then restart Obsidian on each device. It reads a plugin's code only when it starts or when
    the plugin is turned on.
 
 When moving from BRAT, also remove BRAT from the vault, or it keeps installing releases over the pinned files.
-
-**Planned, not built yet:** one command for steps 2 to 4, which lists the changes since the pinned commit and
-installs only the commit named as reviewed.
 
 What you trust: whoever can write to the vault, that the review was really done, and the npm packages on the
 machine that builds (pinned by `package-lock.json`). It doesn't protect other code a vault runs from this repo,

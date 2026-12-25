@@ -15,3 +15,5 @@ how it builds, tests, releases and guards privacy; read it before changing any o
   `plugin/src/core.ts`, which scripts and reminders import too: never write such a rule twice.
   Tooling, tests and `core.ts` are erasable-syntax TS run by Node, with JSDoc or TS types on everything new.
 - A user-visible plugin change bumps `version` in `manifest.json` (semver), which releases it.
+  A vault that carries the plugin without BRAT gets each release by `scripts/install-plugin.mts`
+  (docs/plugin-updates.md), run by whoever released; the vault's own rules say when.
