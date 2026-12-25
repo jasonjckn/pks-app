@@ -348,6 +348,26 @@ test("open, edit on both sides, sync", async () => {
   assert.ok(all.length > 500 && !/Rivera|Globex|from b|Pages/.test(all));
 });
 
+test("open from a shallow checkout, as a GitHub Actions run has it: the same files, and the checkout is left as it was", async () => {
+  const { dir, up, a } = await vaults(), checkout = path.join(dir, "checkout"), c = path.join(dir, "c");
+  put(a, "Pages/Sam Rivera.md", "met at Globex\n"); put(a, "run.sh", "#!/bin/sh\n"); fs.chmodSync(path.join(a, "run.sh"), 0o755);
+  const sent = cli(["sync", "--vault", a, "--leave", "--settle", "0"]);
+  assert.equal(sent.code, 0, sent.err);
+  git(dir, "clone", "-q", "--depth", "1", `file://${up}`, checkout);
+  assert.equal(git(checkout, "rev-parse", "--is-shallow-repository"), "true");
+  const was = git(checkout, "for-each-ref"), head = git(checkout, "rev-parse", "HEAD");
+  const r = cli(["open", "--repo", checkout, "--dir", c]);
+  assert.equal(r.code, 0, r.err);
+  /** Every file of a vault outside sealed/: its path, whether it is executable, its text. */
+  const files = (v: string) => fs.readdirSync(v, { recursive: true, encoding: "utf8" })
+    .filter((p) => !/^sealed(\/|$)/.test(p) && fs.statSync(path.join(v, p)).isFile()).sort()
+    .map((p) => [p, !!(fs.statSync(path.join(v, p)).mode & 0o100), get(v, p)]);
+  assert.equal(files(a).length, 3);
+  assert.deepEqual(files(c), files(a));
+  assert.equal(git(checkout, "status", "--porcelain"), "");
+  assert.deepEqual([git(checkout, "rev-parse", "HEAD"), git(checkout, "for-each-ref")], [head, was]);
+});
+
 test("arguments, and a change's time is when it happened, not the file's mtime", () => {
   assert.deepStrictEqual(parseArgs(["--vault", "v"]), { vault: "v", leave: false, settle: 3, quiet: 60, commitAfter: 600, timeout: 20, now: null });
   assert.equal(parseArgs(["--vault", "v", "--settle", "0.3", "--leave"]).settle, 0.3);

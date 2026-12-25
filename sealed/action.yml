@@ -1,0 +1,51 @@
+# Open a sealed vault as a GitHub Action: turns a checkout of the encrypted repo into a folder of readable
+# notes, for the steps after it. Logic: `open` in cli.mts beside this file; it never commits or pushes.
+# A vault's encrypted repo calls it from its own workflow, for example to run the reminders:
+#
+#   on: { schedule: [{ cron: "7 13-23,0-6 * * *" }], push: { branches: [main], paths: ["*.sgb"] } }
+#   permissions: { contents: write }
+#   jobs:
+#     check:
+#       runs-on: ubuntu-latest
+#       steps:
+#         - uses: actions/checkout@<commit>
+#         - id: open
+#           uses: jasonjckn/pks-app/sealed@<commit>
+#           with: { password: "${{ secrets.PKS_SEALED_PASSWORD }}" }
+#         - uses: jasonjckn/pks-app/reminders@<commit>
+#           with:
+#             vault: ${{ steps.open.outputs.vault }}
+#             ntfy-topic: ${{ secrets.NTFY_TOPIC }}
+#             vault-name: my-vault
+#             time-zone: Europe/Paris
+#
+# WARNING: the run's machine holds the readable notes until the job ends, and this code sees the password.
+# So pin this action, and every other one in the job, by full commit SHA (a tag can be moved), and give the
+# password to nothing else.
+name: Open a sealed vault
+description: Opens an encrypted PKS vault into a folder of readable notes on the run's machine
+inputs:
+  password: { description: "The vault's password; pass a secret", required: true }
+  repo: { description: "Path of a checkout of the encrypted repo", required: false, default: "." }
+outputs:
+  vault:
+    description: The folder of readable notes
+    value: ${{ runner.temp }}/vault
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with: { node-version: 26 }
+    - name: Install the packages the engine needs
+      shell: bash
+      run: |
+        cd "$GITHUB_ACTION_PATH/.."
+        npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+    # Standard output is dropped: it names conflict copies, which are note names, and a log must not hold
+    # them. Errors go to standard error and stay.
+    - name: Open the vault
+      shell: bash
+      env:
+        PKS_SEALED_PASSWORD: ${{ inputs.password }}
+        REPO: ${{ inputs.repo }}
+      run: node "$GITHUB_ACTION_PATH/cli.mts" open --repo "$(realpath "$REPO")" --dir "$RUNNER_TEMP/vault" > /dev/null

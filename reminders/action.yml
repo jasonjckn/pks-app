@@ -12,10 +12,14 @@
 #         - uses: jasonjckn/pks-app/reminders@<release>
 #           with: { ntfy-topic: "${{ secrets.NTFY_TOPIC }}", vault-name: my-vault, time-zone: Europe/Paris }
 #
+# The notes are the workspace's, unless `vault` names another folder: an encrypted repo's workflow opens
+# its notes first, with the action in ../sealed, and passes the folder that one gives.
+#
 # State (what was alerted on which day) lives on the vault repo's branch `reminders-state`, never on main.
 name: PKS reminders
 description: Phone alerts and Google Calendar events for open tasks with a due date in a PKS vault
 inputs:
+  vault: { description: "The folder of readable notes; default: the workspace", required: false, default: "." }
   ntfy-topic: { description: "ntfy.sh topic the phone subscribes to (keep it secret)", required: true }
   vault-name: { description: "The vault's name in Obsidian, for obsidian:// links", required: true }
   time-zone: { description: "IANA time zone due times are in, e.g. America/Los_Angeles", required: true }
@@ -25,7 +29,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-node@v4
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with: { node-version: 26 }
     - name: Check out the state branch
       shell: bash
@@ -41,7 +45,7 @@ runs:
         NTFY_TOPIC: ${{ inputs.ntfy-topic }}
         GCAL_SA_JSON: ${{ inputs.gcal-sa-json }}
         GCAL_CALENDAR_ID: ${{ inputs.gcal-calendar-id }}
-      run: node "$GITHUB_ACTION_PATH/reminders.mts" --state .state/state.json --vault-name "${{ inputs.vault-name }}" --time-zone "${{ inputs.time-zone }}" ${{ inputs.test == 'true' && '--test' || '' }}
+      run: node "$GITHUB_ACTION_PATH/reminders.mts" --state .state/state.json --vault "${{ inputs.vault }}" --vault-name "${{ inputs.vault-name }}" --time-zone "${{ inputs.time-zone }}" ${{ inputs.test == 'true' && '--test' || '' }}
     - name: Save state
       if: always()
       shell: bash

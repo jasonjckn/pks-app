@@ -133,6 +133,23 @@ Everything a vault runs is code here, so a vault repo holds only notes and setti
       time-zone: Europe/Berlin
   ```
 
+  It reads the notes in `vault` (default: the workspace). For an encrypted vault, open it first with the
+  action in `sealed/`, and pin both by full commit SHA, since they see the notes:
+
+  ```yaml
+  - uses: actions/checkout@<commit>
+  - id: open
+    uses: jasonjckn/pks-app/sealed@<commit>
+    with:
+      password: ${{ secrets.PKS_SEALED_PASSWORD }}
+  - uses: jasonjckn/pks-app/reminders@<commit>
+    with:
+      vault: ${{ steps.open.outputs.vault }}
+      ntfy-topic: ${{ secrets.NTFY_TOPIC }}
+      vault-name: my-vault
+      time-zone: Europe/Berlin
+  ```
+
   Dry run: `node reminders/reminders.mts --vault <vault> --dry-run`.
 - **Media** (`media/media.mts`): tools for filing attachments, each installed on first use
   (cache `~/.cache/pks-media`): `ocr <file>` (Tesseract; PDFs with a text layer skip OCR),
@@ -167,6 +184,8 @@ Turning an existing vault into an encrypted one, step by step: [`sealed/CONVERT.
 
 - **On a computer or in a cloud session**, `sealed/cli.mts`: `init` makes the password and the key file, `sync` runs
   from a timer, `open` unpacks a repo into a readable folder. Options and exit codes are at the top of the file.
+- **In a GitHub Actions run**, the action `sealed/action.yml` opens a checkout of the encrypted repo into a folder of
+  readable notes for the steps after it, such as Reminders above; the run's machine holds them until the job ends.
 - **On a phone or tablet**, the Obsidian plugin Sealed Sync (`sealed/plugin/`, built into `dist-sealed/`; no release:
   copy it into the vault from a chosen commit). It makes no network request: another app, such as Working Copy, carries
   `sealed/`. On a computer it does nothing.
