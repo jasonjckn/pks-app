@@ -112,6 +112,14 @@ for (const posix of [true, false]) test(`a note that looks as it did when it was
   assert.deepEqual([await status(), read], [[], []], "and written again");
 });
 
+test("a phone that can't say a note's times still syncs it, by reading it", async () => {
+  const [a, b] = await devices(false, true), blind = (own: Fs["promises"]) => ({ stat: (async (f: string) => { if (f.endsWith(".md")) throw new Error("no times"); return own.stat(f); }) as Fs["promises"]["stat"] });
+  put(a.dir, "n.md", "one\n"); await a.make(blind).sync();
+  await new Promise((r) => setTimeout(r, GRAIN * 3));
+  put(a.dir, "n.md", "two\n"); await a.make(blind, GRAIN).sync(); await b.sync();
+  assert.equal(get(b.dir, "n.md"), "two\n");
+});
+
 test("on a computer, a note put back to its old size and time is still noticed: its change time moved", async () => {
   const [a] = await devices(true), file = path.join(a.dir, "n.md");
   put(a.dir, "n.md", "first\n"); await a.sync();

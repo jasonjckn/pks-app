@@ -377,11 +377,13 @@ export class SealedRepo {
     const before = was ? await this.seen() : "", seen = (before ? JSON.parse(before) : {}) as Record<string, [mark: string, oid: string]>;
     const next: typeof seen = {}, quiet = Date.now() - (this.o.timeGrain ?? TIME_GRAIN);
     const read = async (p: string, file: string): Promise<Found> => {
-      const s = await this.p.stat(file), mark = `${s.size} ${s.mtimeMs} ${s.ctimeMs}`, old = was?.get(p), hit = seen[p];
-      const exec = posix ? !!(s.mode & 0o100) : isExec(old);
-      if (hit?.[0] === mark) { next[p] = hit; return { p, oid: hit[1], exec, changed: null }; }
+      // a phone that can't say a file's times reads the file, as every sync did before there was a record
+      const s = await this.p.stat(file).catch((e) => { if (posix) throw e; return null; });
+      const mark = s && `${s.size} ${s.mtimeMs} ${s.ctimeMs}`, old = was?.get(p), hit = seen[p];
+      const exec = s && posix ? !!(s.mode & 0o100) : isExec(old);
+      if (mark && hit?.[0] === mark) { next[p] = hit; return { p, oid: hit[1], exec, changed: null }; }
       const data = await this.p.readFile(file) as Uint8Array, { oid } = await git.hashBlob({ object: data });
-      if (Math.max(s.mtimeMs, s.ctimeMs) < quiet) next[p] = [mark, oid];
+      if (s && mark && Math.max(s.mtimeMs, s.ctimeMs) < quiet) next[p] = [mark, oid];
       return { p, oid, exec, changed: old && oidOf(old) === oid ? null : data };
     };
     // side by side: on a phone each call into the system takes milliseconds, and a sync looks at every note
