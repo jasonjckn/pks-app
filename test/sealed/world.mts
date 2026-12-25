@@ -31,6 +31,8 @@ export const mkClient = (root: string, name: string, posix = true): Client => {
 };
 
 /** What normalizePath does in Obsidian. */
+/** The tests' file systems keep times to a few ms. As short as that allows, so that a scenario's syncs, tens of ms apart, do skip the files that look unchanged. */
+export const GRAIN = 20;
 export const normalize = (p: string) => (p.replace(/\/+/g, "/").replace(/^\/|\/$/g, "") || "/").replace(/[\u00a0\u202f]/g, " ").normalize("NFC");
 const REPO = ".obsidian/plugins/sealed-sync/repo";
 /** Obsidian's file adapter on an iPhone, over the folder `vault`; what it does is copied from Obsidian 1.15.1 (see
@@ -43,7 +45,7 @@ export function phoneAdapter(vault: string, mounts: Record<string, string> = {})
   const update = async (f: string) => { if (!hidden(f) && (await here(f))?.isFile()) shown.add(f); else for (const s of [...shown]) if (s === f || s.startsWith(`${f}/`)) shown.delete(s); };
   return {
     shown, update,
-    async stat(f) { const s = await here(f); return s && { type: s.isDirectory() ? "folder" : "file", ctime: s.ctimeMs, mtime: s.mtimeMs, size: s.size }; },
+    async stat(f) { const s = await here(f); return s && { type: s.isDirectory() ? "folder" : "file", ctime: s.birthtimeMs, mtime: s.mtimeMs, size: s.size }; }, // ctime is when the file was made, as Obsidian has it
     async list(f) {
       const all = await plain(p.readdir(at(f), { withFileTypes: true })), names = (dirs: boolean) => all.filter((e) => (dirs ? e.isDirectory() : e.isFile())).map((e) => normalize(`${f}/${e.name}`));
       return { files: names(false), folders: names(true) };
@@ -107,7 +109,7 @@ export async function bundlesEngine(root: string, now: () => number, posix: (nam
       const key = await openKey(fs, sealed(c), password);
       await commitNew(c); step(); // what a killed run left
       await pullNew(c); step();
-      const r: Report = await new SealedRepo({ ...place(c.posix, c.vault, path.join(c.priv, "git"), sealed(c)), key, now, ...POLICY, compactAfter }).sync();
+      const r: Report = await new SealedRepo({ ...place(c.posix, c.vault, path.join(c.priv, "git"), sealed(c)), key, now, ...POLICY, compactAfter, timeGrain: GRAIN }).sync();
       step();
       await commitNew(c); step();
       for (let i = 0; tip(path.join(outer(c), ".git")) !== tip(bare); i++) {
