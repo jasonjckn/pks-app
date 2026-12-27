@@ -2,7 +2,7 @@
 # `due: YYYY-MM-DD [HH:MM]` and mirror them to Google Calendar. Logic: reminders.mts beside this file.
 # A vault calls it from its own workflow, which owns the schedule and the secrets:
 #
-#   on: { schedule: [{ cron: "7 13-23,0-6 * * *" }], push: { branches: [main], paths: ["Pages/**", "Daily/**"] } }
+#   on: { schedule: [{ cron: "23 4,13,20 * * *" }], push: { branches: [main], paths: ["Pages/**", "Daily/**"] } }
 #   permissions: { contents: write }
 #   jobs:
 #     check:
@@ -15,7 +15,9 @@
 # The notes are the workspace's, unless `vault` names another folder: an encrypted repo's workflow opens
 # its notes first, with the action in ../sealed, and passes the folder that one gives.
 #
-# State (what was alerted on which day) lives on the vault repo's branch `reminders-state`, never on main.
+# Each run queues the alerts of the next 70 hours in ntfy, so three runs a day are enough and a dropped one
+# delays nothing.
+# State (what was alerted on which day, what is queued) lives on the vault repo's branch `reminders-state`, never on main.
 name: PKS reminders
 description: Phone alerts and Google Calendar events for open tasks with a due date in a PKS vault
 inputs:

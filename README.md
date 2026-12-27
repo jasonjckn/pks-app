@@ -151,6 +151,8 @@ Everything a vault runs is code here, so a vault repo holds only notes and setti
       time-zone: Europe/Berlin
   ```
 
+  Each run queues the alerts of the next 70 hours in ntfy with their exact times and cancels those whose task was
+  finished or moved, so three scheduled runs a day are enough, and a run GitHub drops delays nothing.
   Dry run: `node reminders/reminders.mts --vault <vault> --dry-run`.
 - **Media** (`media/media.mts`): tools for filing attachments, each installed on first use
   (cache `~/.cache/pks-media`): `ocr <file>` (Tesseract; PDFs with a text layer skip OCR),

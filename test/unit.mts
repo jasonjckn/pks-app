@@ -342,6 +342,90 @@ test("reminders: alert on the due time, once a day, daily until checked off, cat
   assert.equal(rem.owedAlerts([late], { alerted: {} }, at("2026-12-19 18:07")).length, 0);
   assert.equal(rem.owedAlerts([late], { alerted: {} }, at("2026-12-19 19:07")).length, 1);
 });
+const la = (t: string) => rem.zonedToUtc(t.slice(0, 10), t.slice(11));
+const times = (alerts: rem.Alert[]) => alerts.map((a) => { const z = rem.zoned(a.at); return `${z.date} ${z.time}`; });
+test("reminders queue: a delivered alert counts as alerted, a future one stays, the stall warning is no reminder", () => {
+  const now = la("2026-12-19 13:39"), push = { title: "t", message: "m" };
+  const past = { at: la("2026-12-19 09:00"), keys: ["a", "b"], push }, future = { at: la("2026-12-20 09:00"), keys: ["a"], push };
+  const st = rem.settleQueue({ alerted: { b: "2026-12-20", c: "2026-12-01" }, testAlert: "x", queued: { p: past, f: future, s: { ...rem.stallWarning(now), at: now - 1 } } }, now);
+  assert.deepStrictEqual(st, { alerted: { a: "2026-12-19", b: "2026-12-20", c: "2026-12-01" }, testAlert: "x", queued: { f: future } });
+  assert.deepStrictEqual(rem.settleQueue({ alerted: {} }, now), { alerted: {}, queued: {} }, "a state file from before the queue");
+});
+test("reminders queue: what is wanted: daily repeats up to 70 hours ahead, one push per time, none for a day already alerted", () => {
+  const rs = rem.remindersIn("- [ ] A due: 2026-12-01\n- [ ] B due: 2026-12-20\n- [ ] C due: 2026-12-19 18:30\n- [ ] D due: 2027-01-05", "Pages/P.md");
+  const now = la("2026-12-19 01:42"), [a, b, c] = rs;
+  const all = rem.wantedAlerts(rs, {}, now);
+  assert.deepStrictEqual(times(all), ["2026-12-19 09:00", "2026-12-19 18:30", "2026-12-20 09:00", "2026-12-20 18:30", "2026-12-21 09:00", "2026-12-21 18:30"]);
+  assert.deepStrictEqual(all.map((x) => x.keys), [[a.key], [c.key], [a.key, b.key], [c.key], [a.key, b.key], [c.key]]);
+  assert.equal(all[2].push.message, "2 reminders due. Tap to open.");
+  assert.deepStrictEqual(times(rem.wantedAlerts([a], { [a.key]: "2026-12-19" }, now)), ["2026-12-20 09:00", "2026-12-21 09:00"], "alerted today already");
+  assert.deepStrictEqual(times(rem.wantedAlerts([a], {}, la("2026-12-19 09:00"))), ["2026-12-20 09:00", "2026-12-21 09:00"], "due this instant is owed, not queued");
+  const dst = rem.wantedAlerts([a], {}, la("2027-03-13 10:00")); // DST starts on the 14th
+  assert.deepStrictEqual(dst.map((x) => new Date(x.at).toISOString()), ["2027-03-14T16:00:00.000Z", "2027-03-15T16:00:00.000Z", "2027-03-16T16:00:00.000Z"]);
+});
+test("reminders queue: the plan cancels what is finished or moved and queues what is missing", () => {
+  const now = la("2026-12-19 08:00"), note = (t: string) => rem.wantedAlerts(rem.remindersIn(t, "Pages/P.md"), {}, now).slice(0, 1);
+  const [a] = note("- [ ] A due: 2026-12-19"), [moved] = note("- [ ] A due: 2026-12-19 11:00"), saved = JSON.parse(JSON.stringify({ x: a }));
+  assert.deepStrictEqual(rem.queuePlan(saved, [a], now), { cancel: [], send: [], queue: [] }, "no change, also after a round trip through the state file");
+  assert.deepStrictEqual(rem.queuePlan(saved, [], now), { cancel: ["x"], send: [], queue: [] }, "finished");
+  assert.deepStrictEqual(rem.queuePlan(saved, [moved], now), { cancel: ["x"], send: [], queue: [moved] }, "moved");
+  const close = a.at - 30_000;
+  assert.deepStrictEqual(rem.queuePlan(saved, [a], close), { cancel: [], send: [], queue: [] }, "due within a minute and queued: left to ntfy");
+  assert.deepStrictEqual(rem.queuePlan({}, [a], close), { cancel: [], send: [a], queue: [] }, "due within a minute, not queued: sent at once");
+  assert.deepStrictEqual(rem.queuePlan(saved, [], close), { cancel: ["x"], send: [], queue: [] }, "finished within its last minute");
+});
+/** A vault with one note, and runs of the whole program on it against a made-up ntfy that fails its call number `failAt`. */
+function reminderRuns(note: string) {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), "rem-run-")), file = path.join(vault, ".state.json");
+  const edit = (t: string) => { fs.mkdirSync(path.join(vault, "Pages"), { recursive: true }); fs.writeFileSync(path.join(vault, "Pages/P.md"), t); };
+  edit(note);
+  fs.writeFileSync(file, JSON.stringify({ alerted: {}, testAlert: "2026-12-01" }));
+  const ids = new Set<string>();
+  /** The calls of a run at `now`, as "send", "cancel <id>" or "queue <vault time>"; the stall warning is "queue stall". */
+  const run = async (now: string, failAt = 0) => {
+    const calls: string[] = [];
+    const ntfy = (async (url: string, init: RequestInit) => {
+      const body = init.body ? JSON.parse(String(init.body)) : {};
+      if (init.method === "DELETE") calls.push(`cancel ${url.split("/").at(-1)}`);
+      else if (!body.delay) calls.push("send");
+      else {
+        assert.ok(!ids.has(body.sequence_id), "an id was used twice"); ids.add(body.sequence_id);
+        calls.push(`queue ${/stopped/.test(body.title) ? "stall" : times([{ at: Number(body.delay) * 1000, keys: [], push: body }])[0]}`);
+      }
+      return new Response("", { status: calls.length === failAt ? 500 : 200 });
+    }) as typeof fetch;
+    await rem.main(["--vault", vault, "--state", file, "--now", new Date(la(now)).toISOString()], { NTFY_TOPIC: "made-up" }, ntfy);
+    return calls;
+  };
+  return { edit, run, state: (): rem.State => JSON.parse(fs.readFileSync(file, "utf8")), ids };
+}
+test("reminders queue: runs GitHub skipped delay nothing, and nothing is sent twice", async () => {
+  const v = reminderRuns("- [ ] A due: 2026-12-19\n");
+  assert.deepStrictEqual(await v.run("2026-12-19 01:42"), ["queue 2026-12-19 09:00", "queue 2026-12-20 09:00", "queue 2026-12-21 09:00", "queue stall"]);
+  const stall = Object.entries(v.state().queued!).find(([, q]) => q.keys[0] === "stall")![0];
+  assert.deepStrictEqual(await v.run("2026-12-19 13:39"), [`cancel ${stall}`, "queue 2026-12-22 09:00", "queue stall"], "9:00 was ntfy's: not sent again");
+  assert.deepStrictEqual(Object.values(v.state().alerted), ["2026-12-19"]);
+  v.edit("- [x] A due: 2026-12-19\n");
+  const last = await v.run("2026-12-19 20:23");
+  assert.deepStrictEqual(last.map((c) => c.split(" ")[0]), ["cancel", "cancel", "cancel", "cancel", "queue"], "finished: only the stall warning is left");
+  assert.equal(last.at(-1), "queue stall");
+  assert.deepStrictEqual(v.state().alerted, {});
+});
+test("reminders queue: a moved task is cancelled before it is queued again; an overdue one found late goes out at once", async () => {
+  const v = reminderRuns("- [ ] A due: 2026-12-20\n");
+  await v.run("2026-12-19 10:00");
+  v.edit("- [ ] A due: 2026-12-20 11:00\n- [ ] B due: 2026-12-18\n");
+  const calls = await v.run("2026-12-19 12:00"), kinds = calls.map((c) => c.split(" ")[0]);
+  assert.equal(kinds[0], "send");
+  assert.ok(kinds.lastIndexOf("cancel") < kinds.indexOf("queue"), calls.join(", "));
+  assert.deepStrictEqual(calls.filter((c) => c.startsWith("queue")), ["queue 2026-12-20 09:00", "queue 2026-12-20 11:00", "queue 2026-12-21 09:00", "queue 2026-12-21 11:00", "queue 2026-12-22 09:00", "queue stall"]);
+});
+test("reminders queue: a call that fails ends the run, and the state keeps what the earlier ones did", async () => {
+  const v = reminderRuns("- [ ] A due: 2026-12-19\n");
+  await assert.rejects(v.run("2026-12-19 01:42", 3), /HTTP 500/);
+  assert.deepStrictEqual(times(Object.values(v.state().queued!)), ["2026-12-19 09:00", "2026-12-20 09:00"]);
+  assert.deepStrictEqual(await v.run("2026-12-19 02:00"), ["queue 2026-12-21 09:00", "queue stall"], "the next run adds only what is missing");
+});
 test("reminders: alert text is generic; calendar titles drop amounts and numbers", () => {
   const rs = rem.remindersIn("- [ ] Pay $1,234.56 on card 4111-1111 conf ABC12345 due: 2026-12-19\n- [ ] B due: 2026-12-19", "Pages/Globex Bank.md");
   const a = rem.alertFor(rs);
