@@ -369,7 +369,7 @@ test("open from a shallow checkout, as a GitHub Actions run has it: the same fil
 });
 
 test("arguments, and a change's time is when it happened, not the file's mtime", () => {
-  assert.deepStrictEqual(parseArgs(["--vault", "v"]), { vault: "v", leave: false, settle: 3, quiet: 60, commitAfter: 600, timeout: 20, now: null });
+  assert.deepStrictEqual(parseArgs(["--vault", "v"]), { vault: "v", leave: false, settle: 3, quiet: 60, commitAfter: 600, timeout: 20, now: null, skipCiUnlessDue: false });
   assert.equal(parseArgs(["--vault", "v", "--settle", "0.3", "--leave"]).settle, 0.3);
   assert.throws(() => parseArgs(["--vault", "v", "--quiet", "x"]));
   assert.throws(() => parseArgs(["--vault", "v", "--prefix", "p"]), /unknown argument/);
@@ -419,6 +419,45 @@ test("exit codes: push refused 3, half-done rebase 1, no or wrong password 1 wit
   assert.equal(cli(["sync", "--vault", a]).code, 1);
   fs.rmdirSync(half);
   assert.equal(cli(["sync", "--vault", a]).code, 0); assert.notEqual(tip(), was);
+});
+
+test("--skip-ci-unless-due: only a push that changes an open due task starts a run", async () => {
+  const { a, b, up } = await vaults(), away = `${up}.away`;
+  const flag = "--skip-ci-unless-due", leave = ["--leave", "--settle", "0"], said = () => git(up, "log", "-1", "--format=%s", "main");
+  /** Syncs `v`, after writing `text` to its page, and returns the message of the upstream's last commit. */
+  const sync = (text: string | null, args = [flag, ...leave], v = a, code = 0) => {
+    if (text !== null) put(v, "Pages/n.md", text);
+    const r = cli(["sync", "--vault", v, ...args]);
+    assert.equal(r.code, code, r.err);
+    return code ? "" : said();
+  };
+  const SKIP = "sync [skip ci]", x = "- [ ] X due: 2027-01-05\n", y = "- [ ] Y due: 2027-01-06\n";
+  assert.equal(sync("1\n"), "sync", "nothing to compare with yet");
+  assert.equal(sync("2\n"), SKIP, "no due task");
+  assert.equal(sync(`${x}2\n`), "sync", "added");
+  assert.equal(sync(`${x}3\n`), SKIP, "an unrelated edit");
+  assert.equal(sync(`- [ ] X due: 2027-01-07\n3\n`), "sync", "moved");
+  assert.equal(sync(`- [x] X due: 2027-01-07\n3\n`), "sync", "finished");
+  assert.equal(sync("4\n", leave), "sync", "without the flag");
+  assert.equal(sync("5\n"), SKIP);
+
+  // a push that fails: the unmarked commit is followed by an unrelated one, which GitHub would go by
+  fs.renameSync(up, away); sync(x, undefined, a, 1); sync(`${x}6\n`, undefined, a, 1); fs.renameSync(away, up);
+  assert.equal(sync(null), "sync");
+  assert.equal(git(up, "log", "-2", "--format=%s", "main"), "sync\nsync");
+  assert.equal(sync(`${x}7\n`), SKIP);
+
+  // a due task that is in the folder but not sealed when an earlier commit is pushed
+  fs.renameSync(up, away); sync("8\n", undefined, a, 1); fs.renameSync(away, up);
+  assert.equal(sync(y, [flag, ...later(120)]), "sync");
+  assert.equal(git(path.join(up), "rev-list", "--count", "main"), git(path.join(a, "sealed"), "rev-list", "--count", "HEAD"));
+  assert.equal(sync(null), "sync", "the push that carries it");
+
+  // the other device's push started a run on other tasks, so going back to the earlier ones is a change
+  sync(null, [], b); assert.equal(get(b, "Pages/n.md"), y); sync("9\n", leave, b);
+  assert.equal(sync(null, [flag]), "sync"); assert.equal(get(a, "Pages/n.md"), "9\n");
+  assert.equal(sync(y), "sync");
+  assert.equal(sync(`${y}10\n`), SKIP);
 });
 
 test("mirror: follows the vault, and its failure never blocks the encrypted sync", async () => {

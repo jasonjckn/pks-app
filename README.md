@@ -190,6 +190,7 @@ Turning an existing vault into an encrypted one, step by step: [`sealed/CONVERT.
 
 - **On a computer or in a cloud session**, `sealed/cli.mts`: `init` makes the password and the key file, `sync` runs
   from a timer, `open` unpacks a repo into a readable folder. Options and exit codes are at the top of the file.
+  `sync --skip-ci-unless-due` marks a push that changes no open due task `[skip ci]`, so that GitHub starts no run for it.
 - **In a GitHub Actions run**, the action `sealed/action.yml` opens a checkout of the encrypted repo into a folder of
   readable notes for the steps after it, such as Reminders above; the run's machine holds them until the job ends.
 - **On a phone or tablet**, the Obsidian plugin Sealed Sync (`sealed/plugin/`, built into `dist-sealed/`; no release:

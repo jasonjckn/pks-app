@@ -39,7 +39,8 @@ and which it needs), then an ordinary Git pack with the notes, their names, the 
 ## What it doesn't protect
 
 - **What the host sees:** how many files there are, their sizes, when each was sent and by which Git author, and the
-  outer commit messages, which are fixed texts such as `sync`. Sizes aren't padded, so they hint at how much was written.
+  outer commit messages, which are fixed texts such as `sync`. With `sync --skip-ci-unless-due` they also tell which
+  syncs changed an open due task. Sizes aren't padded, so they hint at how much was written.
 - **The devices:** each has the notes and their history in the clear, so its own disk encryption, lock and backups
   protect them. So does whoever `--mirror` sends the readable copy to.
 - **Withheld files:** someone who can write to the repo can't read or forge notes, but can delete files or put back an

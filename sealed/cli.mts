@@ -4,6 +4,7 @@
  *   node sealed/cli.mts init --vault DIR
  *   node sealed/cli.mts sync --vault DIR [--leave] [--message TEXT] [--mirror DIR --mirror-branch NAME]
  *                            [--settle S] [--quiet S] [--commit-after S] [--timeout S] [--now ISO]
+ *                            [--skip-ci-unless-due]
  *   node sealed/cli.mts open --repo URL --dir DIR
  *
  * A vault folder holds the readable notes and, in sealed/, a clone of the encrypted repo: the only
@@ -27,6 +28,11 @@
  *       --mirror: afterwards, copies the last synced state, readable, into DIR (a clone made for this)
  *       and pushes it to that branch. A mirror failure is reported and retried next run, and changes
  *       neither the encrypted sync nor the exit status.
+ *       --skip-ci-unless-due: the outer commit's message is `sync [skip ci]`, for which GitHub starts no
+ *       run, unless the open due tasks differ from those of the last push that started one. GitHub goes by
+ *       the last commit of a push, so commits stay unmarked until such a push succeeds. The last sealed
+ *       state is compared, never the folder, which can hold a task that a later push will carry. After a
+ *       pull, the next commit is unmarked: the other device's push may have started a run on other tasks.
  * open  clones the encrypted repo into DIR/sealed and fills DIR with the readable vault.
  *
  * The password: the keychain item `pks-sealed`, else the environment variable PKS_SEALED_PASSWORD.
@@ -37,6 +43,8 @@ import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isNotePath } from "../plugin/src/core.ts";
+import { remindersIn } from "../reminders/reminders.mts";
 import { createKey, openKey, POLICY, SealedRepo, type Report } from "./engine.mts";
 
 class Exit extends Error {
@@ -44,11 +52,11 @@ class Exit extends Error {
   constructor(code: number, message: string) { super(message); this.code = code; }
 }
 
-export type Args = { vault: string, leave: boolean, settle: number, quiet: number, commitAfter: number, timeout: number, now: number | null };
+export type Args = { vault: string, leave: boolean, settle: number, quiet: number, commitAfter: number, timeout: number, now: number | null, skipCiUnlessDue: boolean };
 
 /** The arguments of `sync`, once `take` has removed the ones with text values. */
 export function parseArgs(argv: string[]): Args {
-  const a: Args = { vault: "", leave: false, settle: 3, quiet: 60, commitAfter: 600, timeout: 20, now: null };
+  const a: Args = { vault: "", leave: false, settle: 3, quiet: 60, commitAfter: 600, timeout: 20, now: null, skipCiUnlessDue: false };
   const secs = (k: string, v: string | undefined): number => {
     const n = Number(v);
     if (v === undefined || v === "" || !Number.isFinite(n) || n < 0) throw new Error(`${k} needs a number of seconds, got ${v}`);
@@ -58,6 +66,7 @@ export function parseArgs(argv: string[]): Args {
     const k = argv[i];
     if (k === "--vault") a.vault = argv[++i] ?? "";
     else if (k === "--leave") a.leave = true;
+    else if (k === "--skip-ci-unless-due") a.skipCiUnlessDue = true;
     else if (k === "--settle") a.settle = secs(k, argv[++i]);
     else if (k === "--quiet") a.quiet = secs(k, argv[++i]);
     else if (k === "--commit-after") a.commitAfter = secs(k, argv[++i]);
@@ -154,6 +163,13 @@ async function init(vault: string): Promise<void> {
   console.log(`password stored in the keychain item ${ITEM}; wrote ${sealed}/key.json. Copy the password into your password manager: without it only this device's own notes remain.`);
 }
 
+const SKIP_CI = "[skip ci]";
+/** A hash of the open due tasks in the last sealed state. */
+async function dueFingerprint(repo: SealedRepo): Promise<string> {
+  const due = (await repo.files()).filter((f) => isNotePath(f.path)).flatMap((f) => remindersIn(new TextDecoder().decode(f.data), f.path));
+  return crypto.createHash("sha256").update(due.map((r) => `${r.key} ${r.date} ${r.time}`).sort().join("\n")).digest("hex");
+}
+
 type SyncArgs = Args & { message: string, mirror: string, mirrorBranch: string };
 async function sync(a: SyncArgs, until: number): Promise<void> {
   const offset = a.now === null ? 0 : a.now - Date.now();
@@ -165,17 +181,27 @@ async function sync(a: SyncArgs, until: number): Promise<void> {
     const s = await repo.status();
     return { ...s, age: s.changed.length ? (Date.now() + offset - newestChange(a.vault, s.changed)) / 1000 : Infinity };
   };
-  const commitOuter = (): void => {
+  const ranFile = path.join(gitDir, "pks-ci-fingerprint"); // the due tasks of the last push that started a run
+  /** The due tasks' fingerprint; "" (equal to none) when it can't be computed, which never stops a sync. */
+  const due = async (): Promise<string> => {
+    try { return await dueFingerprint(repo); } catch (e) { console.error(`sync: can't compare the due tasks: ${(e as Error).message}`); return ""; }
+  };
+  const sameDue = async (): Promise<boolean> => {
+    if (!a.skipCiUnlessDue || !fs.existsSync(ranFile)) return false;
+    const now = await due();
+    return now !== "" && now === fs.readFileSync(ranFile, "utf8");
+  };
+  const commitOuter = async (): Promise<void> => {
     if (!must(outer, ["status", "--porcelain"])) return;
     must(outer, ["add", "-A"]);
-    must(outer, ["commit", "-q", "-m", "sync"]); // GitHub reads this: it says nothing
+    must(outer, ["commit", "-q", "-m", (await sameDue()) ? `sync ${SKIP_CI}` : "sync"]); // GitHub reads this: it says nothing else
   };
   /** Runs the engine and commits what it put in sealed/. */
   const engine = async (age: number): Promise<void> => {
     const r = await repo.sync({ message: a.message });
     report(r);
     if (r.sealed) console.log(`sealed ${r.sealed.slice(0, 7)}${Number.isFinite(age) ? ` (last change ${Math.round(age)} s ago)` : ""}`);
-    commitOuter();
+    await commitOuter();
   };
   const hasUpstream = () => run(outer, ["rev-parse", "-q", "--verify", "@{u}"]).ok; // not in a new, empty repo
   const unsent = () => (hasUpstream() ? count(outer, "@{u}..HEAD") : 1);
@@ -184,16 +210,17 @@ async function sync(a: SyncArgs, until: number): Promise<void> {
   if (a.leave) {
     const settled = Math.min(Date.now() + 10_000, until);
     while (p.changed.length && p.age < a.settle && Date.now() < settled) { await new Promise((r) => setTimeout(r, 200)); p = await pending(); }
-    if (p.changed.length || !p.head) await engine(p.age); else commitOuter(); // what a killed run left
+    if (p.changed.length || !p.head) await engine(p.age); else await commitOuter(); // what a killed run left
     if (!unsent()) return;
   } else if (p.changed.length && p.age < a.quiet && p.head) { console.log(`changed ${Math.round(p.age)} s ago; waiting`); return; }
   else if ((p.changed.length && p.age >= a.commitAfter) || !p.head) await engine(p.age);
-  else commitOuter();
+  else await commitOuter();
 
   for (let attempt = 0; ; attempt++) {
     must(outer, ["fetch", "-q"], until);
     if (hasUpstream()) {
       const behind = count(outer, "HEAD..@{u}");
+      if (behind) fs.rmSync(ranFile, { force: true }); // before the rebase, so that a killed run can't leave it
       if (behind && !run(outer, ["rebase", "-q", "--no-autostash", "@{u}"]).ok) {
         run(outer, ["rebase", "--abort"]);
         throw new Exit(2, "conflict in the encrypted repo; local commits kept, not pushed");
@@ -204,7 +231,11 @@ async function sync(a: SyncArgs, until: number): Promise<void> {
     if (p.unread.length) await engine(p.age); // also after a run cut off between the pull and the import
     if (!unsent()) return;
     const r = run(outer, ["push", "-q", "-u", "origin", "HEAD"], until);
-    if (r.ok) { console.log(`pushed ${must(outer, ["rev-parse", "--short=7", "HEAD"])}`); return; }
+    if (r.ok) {
+      console.log(`pushed ${must(outer, ["rev-parse", "--short=7", "HEAD"])}`);
+      if (a.skipCiUnlessDue && !must(outer, ["log", "-1", "--format=%s"]).includes(SKIP_CI)) fs.writeFileSync(ranFile, await due());
+      return;
+    }
     if (attempt === 1) throw new Exit(3, `git push failed${r.err ? `: ${r.err}` : ""}`);
   }
 }
