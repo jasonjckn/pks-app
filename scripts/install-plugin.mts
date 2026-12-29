@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { pluginFiles, pluginRow } from "./build.mts";
-import { isPin, pinProblems, readPins, sha256, type Pin, type Pins } from "./plugin-pins.mts";
+import { installPinned, isPin, pinProblems, readPins, type Pin, type Pins } from "./plugin-pins.mts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const REPO = "https://github.com/jasonjckn/pks-app";
@@ -33,15 +33,7 @@ export function choose(s: { pin: Pin | null, problems: string[], head: string, r
 /** Write a plugin's built files (name -> content) into the vault and pin them to `commit`. Other files in the
  * plugin's folder (its data.json) and other pins stay as they are. */
 export function installPlugin({ vault, id, commit, files }: { vault: string, id: string, commit: string, files: Record<string, string> }): void {
-  const dir = pluginDir(vault, id), pins = vaultPins(vault);
-  const pin: Pin = { repo: REPO, commit, from: `${REPO}/tree/${commit}`, files: {} };
-  fs.mkdirSync(dir, { recursive: true });
-  for (const [f, text] of Object.entries(files)) {
-    fs.writeFileSync(path.join(dir, f), text);
-    pin.files[f] = sha256(path.join(dir, f));
-  }
-  pins[id] = pin; // last, so an install cut short leaves files that don't match their pin, and the check fails
-  fs.writeFileSync(pinsFile(vault), JSON.stringify(pins, null, 2) + "\n");
+  installPinned({ dir: pluginDir(vault, id), pinsFile: pinsFile(vault), id, source: { repo: REPO, commit, from: `${REPO}/tree/${commit}` }, files });
 }
 
 function git(...args: string[]): string {

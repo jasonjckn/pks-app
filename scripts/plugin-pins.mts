@@ -16,6 +16,20 @@ export const isPin = (p: Pin | { unpinned: string }): p is Pin => "files" in p;
 export const readPins = (file: string): Pins => JSON.parse(fs.readFileSync(file, "utf8"));
 export const sha256 = (file: string) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 
+/** Write a plugin's files (name -> content) into `dir` and pin them, as from `source`, in `pinsFile`. Other files in the
+ * folder (its data.json) and other pins stay as they are. */
+export function installPinned({ dir, pinsFile, id, source, files }: { dir: string, pinsFile: string, id: string, source: Omit<Pin, "files">, files: Record<string, string | Buffer> }): void {
+  const pins = fs.existsSync(pinsFile) ? readPins(pinsFile) : {};
+  const pin: Pin = { repo: source.repo, commit: source.commit, from: source.from, files: {} };
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [f, content] of Object.entries(files)) {
+    fs.writeFileSync(path.join(dir, f), content);
+    pin.files[f] = sha256(path.join(dir, f));
+  }
+  pins[id] = pin; // last, so an install cut short leaves files that don't match their pin, and the check fails
+  fs.writeFileSync(pinsFile, JSON.stringify(pins, null, 2) + "\n");
+}
+
 /** What's wrong with the plugin files in `dir` against `pin`, one line each; [] when they match. */
 export function pinProblems(dir: string, pin: Pin): string[] {
   const out: string[] = [];

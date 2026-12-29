@@ -114,7 +114,8 @@ node scripts/screenshots.mts   # the README's screenshots, from a made-up demo v
 - Tool versions (Obsidian, gitleaks, Node) are pinned in `scripts/versions.json`, and the plugins we
   don't own (Roam Backlinks, BRAT) in `scripts/plugin-pins.json`: repo, full commit SHA, download URL
   and each file's SHA-256. `scripts/tools.mts` downloads them into `.tools/` and fails on a hash
-  mismatch. To bump a plugin, audit the diff first, then update its entry (new commit, URL, hashes).
+  mismatch. To bump one, use the `plugin-upgrade` skill (`.claude/skills/`): `scripts/upgrade-plugin.mts` gathers the
+  diff to audit, and installs only the files that were read.
 
 ## Vault tools
 

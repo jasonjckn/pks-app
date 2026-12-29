@@ -16,6 +16,7 @@ import { denylist } from "../scripts/check-public.mts";
 import { newVault } from "../scripts/new-vault.mts";
 import { sha256, pinProblems, readPins, type Pin } from "../scripts/plugin-pins.mts";
 import { choose, installPlugin } from "../scripts/install-plugin.mts";
+import { hardToSee, installReviewed, resolveTarget } from "../scripts/upgrade-plugin.mts";
 import { pluginFiles, pluginRow } from "../scripts/build.mts";
 import { needsE2e } from "../scripts/e2e-needed.mts";
 import { indexText } from "../scripts/build-index.mts";
@@ -272,6 +273,50 @@ test("install plugin: one without styles.css; an unknown id is refused", async (
   assert.deepStrictEqual(Object.keys(pin.files).sort(), ["main.js", "manifest.json"]);
   assert.deepStrictEqual(pinProblems(path.join(vault, ".obsidian/plugins/sealed-sync"), pin), []);
   for (const id of ["globex", "constructor"]) assert.throws(() => pluginRow(id), /there is pks-hierarchy, sealed-sync/);
+});
+test("upgrade plugin: installs the reviewed files and nothing else", () => {
+  const { vault, pinsFile, other } = pinnedVault(), pluginsDir = path.join(vault, ".obsidian/plugins"), dir = path.join(pluginsDir, "globex");
+  const review = fs.mkdtempSync(path.join(os.tmpdir(), "pks-upgrade-")), commit = "c".repeat(40), main = path.join(review, "new/main.js");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "data.json"), '{"mine":1}');
+  fs.mkdirSync(path.join(review, "new"));
+  fs.writeFileSync(main, "new code");
+  fs.writeFileSync(path.join(review, "new/manifest.json"), "{}");
+  fs.writeFileSync(path.join(review, "new/extra.js"), "not pinned");
+  const pin: Pin = { ...other, commit, files: { "main.js": sha256(main), "manifest.json": sha256(path.join(review, "new/manifest.json")) } };
+  fs.writeFileSync(path.join(review, "review.json"), JSON.stringify({ id: "globex", pin }));
+  const install = (reviewed: string) => installReviewed({ review, reviewed, pinsFile, pluginsDir }), before = fs.readFileSync(pinsFile, "utf8");
+
+  for (const reviewed of [other.commit, commit.slice(0, 8), ""]) assert.throws(() => install(reviewed), /is not the commit in that folder/);
+  fs.writeFileSync(main, "swapped after the audit");
+  assert.throws(() => install(commit), /changed since they were gathered/);
+  assert.equal(fs.readFileSync(pinsFile, "utf8"), before);
+  assert.deepStrictEqual(fs.readdirSync(dir), ["data.json"]);
+
+  fs.writeFileSync(main, "new code");
+  install(commit);
+  const pins = readPins(pinsFile);
+  assert.deepStrictEqual(pins, { "pks-hierarchy": { unpinned: "ours" }, globex: pin });
+  assert.deepStrictEqual(pinProblems(dir, pin), []);
+  assert.deepStrictEqual(fs.readdirSync(dir).sort(), ["data.json", "main.js", "manifest.json"]);
+  assert.equal(fs.readFileSync(path.join(dir, "data.json"), "utf8"), '{"mine":1}');
+});
+test("upgrade plugin: a version, tag or commit names one commit; a branch doesn't", () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "pks-target-"));
+  const git = (...args: string[]) => { const r = spawnSync("git", ["-C", repo, "-c", "user.name=Sam Rivera", "-c", "user.email=sam@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  git("init", "-q", "-b", "main");
+  git("commit", "-q", "--allow-empty", "-m", "one"); git("tag", "-a", "v1.0.0", "-m", "annotated");
+  const one = git("rev-parse", "HEAD");
+  git("commit", "-q", "--allow-empty", "-m", "two");
+  const two = git("rev-parse", "HEAD");
+  for (const to of ["1.0.0", "v1.0.0", one, one.slice(0, 7)]) assert.deepStrictEqual(resolveTarget(repo, to), { commit: one, tag: "v1.0.0" }, to);
+  assert.deepStrictEqual(resolveTarget(repo, two), { commit: two, tag: null });
+  for (const to of ["main", "HEAD", "2.0.0", "--all", ""]) assert.throws(() => resolveTarget(repo, to), /no tag or commit/, to);
+});
+test("upgrade plugin: points out what a reader could miss", () => {
+  assert.deepStrictEqual(hardToSee("const a = 1;\n// 中文 é"), []);
+  assert.deepStrictEqual(hardToSee("ok\nif (a\u202e) b\u200b\u200b"), ["line 2: invisible characters U+202E U+200B"]);
+  assert.deepStrictEqual(hardToSee("x".repeat(1001)), ["line 1: 1001 characters long"]);
 });
 test("install plugin: only the reviewed commit, and only forward from the pinned one", () => {
   const head = "b".repeat(40), old = "a".repeat(40);
