@@ -30,8 +30,8 @@ if (!have("obsidian-app", v.obsidian)) {
   fs.writeFileSync(path.join(tools, "obsidian-app/.version"), v.obsidian);
 }
 
-/* Plugins we don't own, into .tools/<plugin id>/. Roam Backlinks is a commit of our fork, which keeps
- * cancel() on the wrapped changed() debounce, until upstream (matsurimw/roam-backlinks) releases that fix. */
+/* Plugins we don't own, into .tools/<plugin id>/. Roam Backlinks is upstream's commit just after
+ * 1.3.2 (its manifest still says 1.3.2): the first with the Obsidian 1.16.2 fix, before 1.3.3 restructured main.js. */
 const pins = readPins(path.join(root, "scripts/plugin-pins.json"));
 for (const [id, pin] of Object.entries(pins)) {
   if (!isPin(pin)) continue;

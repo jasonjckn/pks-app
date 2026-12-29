@@ -3,12 +3,12 @@
     "unpinned": "ours: BRAT installs each jasonjckn/pks-app release"
   },
   "roam-backlinks": {
-    "repo": "https://github.com/jasonjckn/roam-backlinks",
-    "commit": "b7f232cc0f38a137babb61ba4f4f8c40026502c2",
-    "from": "https://raw.githubusercontent.com/jasonjckn/roam-backlinks/b7f232cc0f38a137babb61ba4f4f8c40026502c2",
+    "repo": "https://github.com/MatsuriMW/roam-backlinks",
+    "commit": "41e9305a612508eedd1feff586b91f9b2475fd8a",
+    "from": "https://raw.githubusercontent.com/MatsuriMW/roam-backlinks/41e9305a612508eedd1feff586b91f9b2475fd8a",
     "files": {
-      "main.js": "7ff4eb73c270fa77cc5f366a93af53d2ac1081577aa2c057b480140667c67108",
-      "manifest.json": "bad7f2f3987b0937f85aa5126a53abb6cfcea3feda22f50dff95bd7255363c94",
+      "main.js": "2e9535576334f48c10bdfd8c74c5c39631552ea7c266d576f4276d1664def744",
+      "manifest.json": "8cbfb5775c132ede08f073abc5a05567078a6a11b8e00f5a99b4ba43fbb26327",
       "styles.css": "f8766710cbd6a4e8848b133d67d5a9c779183c522afefe01a6fcd9bca41c1cf7"
     }
   },
